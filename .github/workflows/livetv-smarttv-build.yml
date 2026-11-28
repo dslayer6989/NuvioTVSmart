@@ -174,4 +174,5 @@ jobs:
             --repo "$GITHUB_REPOSITORY" \
             --title "Nuvio Live TV for Samsung & LG ($TAG)" \
             --notes-file notes.md \
-            --target "$GITHUB_SHA"
+            --target "$GITHUB_SHA" \
+            --latest
