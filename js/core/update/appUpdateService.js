@@ -72,6 +72,57 @@ export function parseLatestRelease(release) {
   };
 }
 
+// Fetches the newest release without judging whether it is newer than this app. The TV app
+// cannot install its own package, so the Settings screen reports the release and lets the
+// installer do the work; comparing against a version number would only hide it.
+export async function getLatestReleaseInfo({
+  fetchImpl = globalThis.fetch,
+  timeoutMs = DEFAULT_TIMEOUT_MS
+} = {}) {
+  if (typeof fetchImpl !== "function") {
+    throw new Error("Fetch is unavailable");
+  }
+
+  const supportsAbort = typeof globalThis.AbortController === "function";
+  const controller = supportsAbort ? new AbortController() : null;
+  let timeoutId = null;
+
+  try {
+    const request = fetchImpl(LATEST_RELEASE_URL, {
+      method: "GET",
+      headers: {
+        Accept: "application/vnd.github+json"
+      },
+      cache: "no-store",
+      signal: controller?.signal
+    });
+    const response = await Promise.race([
+      request,
+      new Promise((_, reject) => {
+        timeoutId = setTimeout(
+          () => {
+            controller?.abort();
+            reject(new Error("GitHub release check timed out"));
+          },
+          Math.max(1, Number(timeoutMs) || DEFAULT_TIMEOUT_MS)
+        );
+      })
+    ]);
+
+    if (!response?.ok) {
+      const error = new Error(`GitHub release check failed: HTTP ${response?.status || 0}`);
+      error.status = Number(response?.status || 0);
+      throw error;
+    }
+
+    return parseLatestRelease(await response.json());
+  } finally {
+    if (timeoutId !== null) {
+      clearTimeout(timeoutId);
+    }
+  }
+}
+
 export async function getLatestAppUpdate({
   currentVersion,
   fetchImpl = globalThis.fetch,

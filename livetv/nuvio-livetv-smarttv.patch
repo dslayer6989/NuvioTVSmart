@@ -8772,7 +8772,7 @@ index 2c1a11cb79c8dafbbc5c0c6b855f683f6e02b3fa..0c037c30b664c7cb0364b3a13ea158e0
          return this.flushCloudLibraryProgress(positionMs, durationMs, clear, active);
        }
 diff --git a/js/core/update/appUpdateService.js b/js/core/update/appUpdateService.js
-index db92e6ab4f33fe7114aff0a8132ed2ecdcc8a5cc..a14eda8d7d3e5fc718e140f43c09c1de27a4d7bc 100644
+index db92e6ab4f33fe7114aff0a8132ed2ecdcc8a5cc..a7f7e06455dda1f4eb5f80e98ad3f256627774ab 100644
 --- a/js/core/update/appUpdateService.js
 +++ b/js/core/update/appUpdateService.js
 @@ -1,4 +1,6 @@
@@ -8783,6 +8783,64 @@ index db92e6ab4f33fe7114aff0a8132ed2ecdcc8a5cc..a14eda8d7d3e5fc718e140f43c09c1de
  const DEFAULT_TIMEOUT_MS = 8000;
  const DEFAULT_RETRY_DELAY_MS = 2000;
  const DEFAULT_MAX_ATTEMPTS = 2;
+@@ -70,6 +72,57 @@ export function parseLatestRelease(release) {
+   };
+ }
+ 
++// Fetches the newest release without judging whether it is newer than this app. The TV app
++// cannot install its own package, so the Settings screen reports the release and lets the
++// installer do the work; comparing against a version number would only hide it.
++export async function getLatestReleaseInfo({
++  fetchImpl = globalThis.fetch,
++  timeoutMs = DEFAULT_TIMEOUT_MS
++} = {}) {
++  if (typeof fetchImpl !== "function") {
++    throw new Error("Fetch is unavailable");
++  }
++
++  const supportsAbort = typeof globalThis.AbortController === "function";
++  const controller = supportsAbort ? new AbortController() : null;
++  let timeoutId = null;
++
++  try {
++    const request = fetchImpl(LATEST_RELEASE_URL, {
++      method: "GET",
++      headers: {
++        Accept: "application/vnd.github+json"
++      },
++      cache: "no-store",
++      signal: controller?.signal
++    });
++    const response = await Promise.race([
++      request,
++      new Promise((_, reject) => {
++        timeoutId = setTimeout(
++          () => {
++            controller?.abort();
++            reject(new Error("GitHub release check timed out"));
++          },
++          Math.max(1, Number(timeoutMs) || DEFAULT_TIMEOUT_MS)
++        );
++      })
++    ]);
++
++    if (!response?.ok) {
++      const error = new Error(`GitHub release check failed: HTTP ${response?.status || 0}`);
++      error.status = Number(response?.status || 0);
++      throw error;
++    }
++
++    return parseLatestRelease(await response.json());
++  } finally {
++    if (timeoutId !== null) {
++      clearTimeout(timeoutId);
++    }
++  }
++}
++
+ export async function getLatestAppUpdate({
+   currentVersion,
+   fetchImpl = globalThis.fetch,
 diff --git a/js/data/local/themeStore.js b/js/data/local/themeStore.js
 index 9e4c2a49077384fa46de3b096a02e909eebe38e3..729e1c4088e4297e9d0583ec9955c7d2cf390bb1 100644
 --- a/js/data/local/themeStore.js
@@ -14080,20 +14138,22 @@ index 06e36d0bb25d9430a42fedea4cf6c5c31a4a0f34..6bd01bad5d253381337a7a4c99947f2c
  
      this.clearPlaybackStallGuard();
 diff --git a/js/ui/screens/settings/settingsScreenContextDependenciesSources.js b/js/ui/screens/settings/settingsScreenContextDependenciesSources.js
-index 1e1138160b5d229f32bf2633528d1b2c81d62cb2..8fdeb8f1c0805a9c9d91848a01387f3fee8f51e0 100644
+index 1e1138160b5d229f32bf2633528d1b2c81d62cb2..66dcb694c1778823d1896113ea92981f38d12453 100644
 --- a/js/ui/screens/settings/settingsScreenContextDependenciesSources.js
 +++ b/js/ui/screens/settings/settingsScreenContextDependenciesSources.js
-@@ -136,10 +136,6 @@ export {
+@@ -136,9 +136,9 @@ export {
  
  export { renderLoadingIndicator } from "../../components/loadingIndicator.js";
  
 -export { getLatestAppUpdate } from "../../../core/update/appUpdateService.js";
 -
 -export { showAppUpdatePrompt } from "../../components/appUpdatePrompt.js";
--
++// Settings > About > Check for updates only reports the newest release: a TV cannot install
++// its own package, so the installer does the actual update.
++export { getLatestReleaseInfo } from "../../../core/update/appUpdateService.js";
+ 
  export {
    SETTINGS_UI_STATE_KEY,
-   SETTINGS_RAIL_SCROLL_TARGET_RATIO,
 diff --git a/js/ui/screens/settings/settingsScreenHelpers-01-settings-ui-state-key.js b/js/ui/screens/settings/settingsScreenHelpers-01-settings-ui-state-key.js
 index b0d348613a306b28e436702412177dbef9621898..5bd653e13730c4e8d52ce978cbbcaeba041f0c7a 100644
 --- a/js/ui/screens/settings/settingsScreenHelpers-01-settings-ui-state-key.js
@@ -14313,7 +14373,7 @@ index b52c58991a74ac533faa71a43caf1f58191766af..e9e3e1e85f296ef90d553fd54dcce203
          if (!this.isMounted || !this.model) return;
          const previous = this.model.memberAccess || {};
 diff --git a/js/ui/screens/settings/settingsScreenMethods-12-render-trakt-stats-strip.js b/js/ui/screens/settings/settingsScreenMethods-12-render-trakt-stats-strip.js
-index cbac1768fa011b0f014610c26174970d90b26f81..dd286c9edd10d93bbd75f54d2ef1ca99eb223dbc 100644
+index cbac1768fa011b0f014610c26174970d90b26f81..7dfcd6bd69182cb85c1ecef053bfce9f2439c7c2 100644
 --- a/js/ui/screens/settings/settingsScreenMethods-12-render-trakt-stats-strip.js
 +++ b/js/ui/screens/settings/settingsScreenMethods-12-render-trakt-stats-strip.js
 @@ -1,3 +1,4 @@
@@ -14321,37 +14381,48 @@ index cbac1768fa011b0f014610c26174970d90b26f81..dd286c9edd10d93bbd75f54d2ef1ca99
  import { renderAmbientSection } from "./settingsAmbientSection.js";
  import { renderWatchPartySection } from "./settingsWatchPartySection.js";
  /* eslint-disable no-unused-vars */
-@@ -11,7 +12,6 @@ export function createSettingsScreenMethods12() {
+@@ -10,9 +11,7 @@ export function createSettingsScreenMethods12() {
+     renderMemberBrandWordmark,
      bindRootSidebarEvents,
      renderRootSidebar,
-     getLatestAppUpdate,
+-    getLatestAppUpdate,
 -    showAppUpdatePrompt,
-     CURRENT_APP_VERSION,
+-    CURRENT_APP_VERSION,
++    getLatestReleaseInfo,
      SETTINGS_VERSION_LABEL,
      PRIVACY_URL,
-@@ -122,12 +122,19 @@ export function createSettingsScreenMethods12() {
+     SECTION_META,
+@@ -122,12 +121,26 @@ export function createSettingsScreenMethods12() {
        this.actionMap.set("about:supporters", () => Router.navigate("supportersContributors"));
        this.actionMap.set("about:licenses", () => Router.navigate("licensesAttributions"));
        this.actionMap.set("about:checkUpdates", async () => {
-+        // A TV app cannot install its own package, so this only reports what is available:
-+        // the download and install happen on a computer with the Nuvio TV Smart Installer.
++        // A TV app cannot install its own package, so this reports the newest release and lets
++        // the Nuvio TV Smart Installer on a computer do the update.
          this.aboutUpdateStatus = t("update_checking", {}, "Checking for updates…");
          await this.render({ refreshModel: false });
          try {
-           const update = await getLatestAppUpdate({ currentVersion: CURRENT_APP_VERSION });
+-          const update = await getLatestAppUpdate({ currentVersion: CURRENT_APP_VERSION });
 -          this.aboutUpdateStatus = update ? String(update.tag || "") : t("update_latest_version", {}, "You’re using the latest version.");
 -          if (update) showAppUpdatePrompt(update);
-+          this.aboutUpdateStatus = update
-+            ? t(
-+                "update_installer_required",
-+                {},
-+                "Use Nuvio TV Installer to update the app on your TV."
-+              ) + " " + String(update.tag || "")
-+            : t("update_latest_version", {}, "You’re using the latest version.");
++          const release = await getLatestReleaseInfo();
++          if (release) {
++            const installer = t(
++              "update_installer_required",
++              {},
++              "Use Nuvio TV Installer to update the app on your TV."
++            );
++            this.aboutUpdateStatus = `${release.title || release.tag} — ${installer}`;
++          } else {
++            this.aboutUpdateStatus = t(
++              "update_latest_version",
++              {},
++              "You’re using the latest version."
++            );
++          }
          } catch (_) {
            this.aboutUpdateStatus = t("update_error_check_failed", {}, "Update check failed");
          }
-@@ -189,6 +196,7 @@ export function createSettingsScreenMethods12() {
+@@ -189,6 +202,7 @@ export function createSettingsScreenMethods12() {
        if (section.id === "ambient") return renderAmbientSection.call(this);
        if (section.id === "layout") return this.renderLayoutSection(model);
        if (section.id === "contentDiscovery") return this.renderContentDiscoverySection();

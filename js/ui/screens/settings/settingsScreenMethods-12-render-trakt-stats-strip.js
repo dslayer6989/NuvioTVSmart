@@ -11,8 +11,7 @@ export function createSettingsScreenMethods12() {
     renderMemberBrandWordmark,
     bindRootSidebarEvents,
     renderRootSidebar,
-    getLatestAppUpdate,
-    CURRENT_APP_VERSION,
+    getLatestReleaseInfo,
     SETTINGS_VERSION_LABEL,
     PRIVACY_URL,
     SECTION_META,
@@ -122,19 +121,26 @@ export function createSettingsScreenMethods12() {
       this.actionMap.set("about:supporters", () => Router.navigate("supportersContributors"));
       this.actionMap.set("about:licenses", () => Router.navigate("licensesAttributions"));
       this.actionMap.set("about:checkUpdates", async () => {
-        // A TV app cannot install its own package, so this only reports what is available:
-        // the download and install happen on a computer with the Nuvio TV Smart Installer.
+        // A TV app cannot install its own package, so this reports the newest release and lets
+        // the Nuvio TV Smart Installer on a computer do the update.
         this.aboutUpdateStatus = t("update_checking", {}, "Checking for updates…");
         await this.render({ refreshModel: false });
         try {
-          const update = await getLatestAppUpdate({ currentVersion: CURRENT_APP_VERSION });
-          this.aboutUpdateStatus = update
-            ? t(
-                "update_installer_required",
-                {},
-                "Use Nuvio TV Installer to update the app on your TV."
-              ) + " " + String(update.tag || "")
-            : t("update_latest_version", {}, "You’re using the latest version.");
+          const release = await getLatestReleaseInfo();
+          if (release) {
+            const installer = t(
+              "update_installer_required",
+              {},
+              "Use Nuvio TV Installer to update the app on your TV."
+            );
+            this.aboutUpdateStatus = `${release.title || release.tag} — ${installer}`;
+          } else {
+            this.aboutUpdateStatus = t(
+              "update_latest_version",
+              {},
+              "You’re using the latest version."
+            );
+          }
         } catch (_) {
           this.aboutUpdateStatus = t("update_error_check_failed", {}, "Update check failed");
         }
