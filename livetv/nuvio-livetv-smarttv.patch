@@ -8650,6 +8650,93 @@ index 0000000000000000000000000000000000000000..4242819025f4f13ed17079d92b60b1a2
 +  font-size: 24px;
 +  font-weight: 700;
 +}
+diff --git a/js/app.js b/js/app.js
+index 3c0e561c6d7e519e8a4e5a597a7305f0456bc991..d7d1fa7c5409e93275162741dd7feed572e7cea0 100644
+--- a/js/app.js
++++ b/js/app.js
+@@ -3,7 +3,6 @@ import { MediaServerSyncService } from "./core/profile/mediaServerSyncService.js
+ import { installCustomPosterFallback } from "./core/poster/customPoster.js";
+ import { installWebOsImgurImageFallback } from "./core/media/imageProxy.js";
+ import { AmbientMode } from "./ui/ambient/ambientMode.js";
+-/* global __NUVIO_APP_VERSION__ */
+ 
+ import "./core/diagnostics/consoleDebugBuffer.js";
+ import { detailWatchedEnrichmentService } from "./data/repository/detailWatchedEnrichmentService.js";
+@@ -29,9 +28,6 @@ import { PluginServiceClient } from "./platform/pluginServiceClient.js";
+ import { getTvRuntimePerformanceProfile } from "./platform/tvRuntimePerformance.js";
+ import { LocalStore } from "./core/storage/localStore.js";
+ import { I18n } from "./i18n/index.js";
+-import { getLatestAppUpdateWithRetry } from "./core/update/appUpdateService.js";
+-import { shouldShowUpdate } from "./core/update/updateBannerPolicy.js";
+-import { showAppUpdatePrompt } from "./ui/components/appUpdatePrompt.js";
+ import { resolveExperienceRoute } from "./core/profile/experienceModeRouting.js";
+ import { PluginRuntime } from "./core/player/pluginRuntime.js";
+ import { installPartyEffects } from "./ui/screens/party/partyEffects.js";
+@@ -62,11 +58,6 @@ const SIGNED_OUT_ALLOWED_ROUTES = new Set([
+ ]);
+ let hasSelectedProfileThisSession = false;
+ let appShellRendered = false;
+-let updateCheckStarted = false;
+-
+-const APP_VERSION = typeof __NUVIO_APP_VERSION__ !== "undefined" ? __NUVIO_APP_VERSION__ : "0.0.0";
+-const UPDATE_DISMISSED_TAG_KEY = "app_update_dismissed_tag";
+-const UPDATE_ROUTE_WAIT_TIMEOUT_MS = 60_000;
+ 
+ function markBootStage(stage) {
+   const guard = globalThis.NuvioBootGuard;
+@@ -87,44 +78,6 @@ function shouldDisableTizenPluginSupport() {
+   return Platform.isTizen() && !TizenCapabilities.canUsePlugins();
+ }
+ 
+-async function waitForInitialRoute(timeoutMs = UPDATE_ROUTE_WAIT_TIMEOUT_MS) {
+-  const startedAt = Date.now();
+-  while (!Router.getCurrent() && Date.now() - startedAt < timeoutMs) {
+-    await new Promise((resolve) => setTimeout(resolve, 100));
+-  }
+-  return Boolean(Router.getCurrent());
+-}
+-
+-async function checkForAppUpdateOnStartup() {
+-  if (updateCheckStarted) {
+-    return;
+-  }
+-  updateCheckStarted = true;
+-
+-  try {
+-    // Tizen can spend longer restoring the authenticated route because the
+-    // WebView and profile-sync requests start cold. Do not let a fast GitHub
+-    // response get discarded while Router is still waiting for that route.
+-    if (!(await waitForInitialRoute())) {
+-      return;
+-    }
+-
+-    const update = await getLatestAppUpdateWithRetry({ currentVersion: APP_VERSION });
+-    if (!update) {
+-      return;
+-    }
+-    const dismissedTag = LocalStore.get(UPDATE_DISMISSED_TAG_KEY, null);
+-    if (!shouldShowUpdate({ isRemoteNewer: true, dismissedTag, updateTag: update.tag })) {
+-      return;
+-    }
+-    showAppUpdatePrompt(update, {
+-      onClose: () => LocalStore.set(UPDATE_DISMISSED_TAG_KEY, update.tag)
+-    });
+-  } catch (error) {
+-    console.warn("App update check failed", error);
+-  }
+-}
+-
+ function isSignedOutRouteAllowed() {
+   return SIGNED_OUT_ALLOWED_ROUTES.has(Router.getCurrent());
+ }
+@@ -597,7 +550,6 @@ async function bootstrapApp() {
+   if (!getTvRuntimePerformanceProfile().isPerformanceConstrained) {
+     warmStreamingLibs({ delayMs: 1400 });
+   }
+-  void checkForAppUpdateOnStartup();
+ 
+   markBootStage("Restoring session");
+   DeviceSessionRegistration.start();
 diff --git a/js/bootstrap/renderAppShell.js b/js/bootstrap/renderAppShell.js
 index 6fc43f47d202da51d5fd5bc7a21e5ad51faa5617..658566250cbef0c7d0a689e92ba8a24789aa06e0 100644
 --- a/js/bootstrap/renderAppShell.js
@@ -8684,6 +8771,18 @@ index 2c1a11cb79c8dafbbc5c0c6b855f683f6e02b3fa..0c037c30b664c7cb0364b3a13ea158e0
        if (String(active.itemType || "").toLowerCase() === "cloud") {
          return this.flushCloudLibraryProgress(positionMs, durationMs, clear, active);
        }
+diff --git a/js/core/update/appUpdateService.js b/js/core/update/appUpdateService.js
+index db92e6ab4f33fe7114aff0a8132ed2ecdcc8a5cc..a14eda8d7d3e5fc718e140f43c09c1de27a4d7bc 100644
+--- a/js/core/update/appUpdateService.js
++++ b/js/core/update/appUpdateService.js
+@@ -1,4 +1,6 @@
+-const LATEST_RELEASE_URL = "https://api.github.com/repos/NuvioMedia/NuvioTVSmart/releases/latest";
++// Live TV releases are published by dslayer6989; NuvioMedia's packages are the plain Nuvio TV
++// app with no Live TV, so only dslayer6989's releases are ever reported.
++const LATEST_RELEASE_URL = "https://api.github.com/repos/dslayer6989/NuvioTVSmart/releases/latest";
+ const DEFAULT_TIMEOUT_MS = 8000;
+ const DEFAULT_RETRY_DELAY_MS = 2000;
+ const DEFAULT_MAX_ATTEMPTS = 2;
 diff --git a/js/data/local/themeStore.js b/js/data/local/themeStore.js
 index 9e4c2a49077384fa46de3b096a02e909eebe38e3..729e1c4088e4297e9d0583ec9955c7d2cf390bb1 100644
 --- a/js/data/local/themeStore.js
@@ -13980,19 +14079,39 @@ index 06e36d0bb25d9430a42fedea4cf6c5c31a4a0f34..6bd01bad5d253381337a7a4c99947f2c
      this.markPlaybackSourceFailed(this.activePlaybackUrl);
  
      this.clearPlaybackStallGuard();
+diff --git a/js/ui/screens/settings/settingsScreenContextDependenciesSources.js b/js/ui/screens/settings/settingsScreenContextDependenciesSources.js
+index 1e1138160b5d229f32bf2633528d1b2c81d62cb2..8fdeb8f1c0805a9c9d91848a01387f3fee8f51e0 100644
+--- a/js/ui/screens/settings/settingsScreenContextDependenciesSources.js
++++ b/js/ui/screens/settings/settingsScreenContextDependenciesSources.js
+@@ -136,10 +136,6 @@ export {
+ 
+ export { renderLoadingIndicator } from "../../components/loadingIndicator.js";
+ 
+-export { getLatestAppUpdate } from "../../../core/update/appUpdateService.js";
+-
+-export { showAppUpdatePrompt } from "../../components/appUpdatePrompt.js";
+-
+ export {
+   SETTINGS_UI_STATE_KEY,
+   SETTINGS_RAIL_SCROLL_TARGET_RATIO,
 diff --git a/js/ui/screens/settings/settingsScreenHelpers-01-settings-ui-state-key.js b/js/ui/screens/settings/settingsScreenHelpers-01-settings-ui-state-key.js
-index b0d348613a306b28e436702412177dbef9621898..5a29b94225de854a25c51deb543f95714fdbe56e 100644
+index b0d348613a306b28e436702412177dbef9621898..5bd653e13730c4e8d52ce978cbbcaeba041f0c7a 100644
 --- a/js/ui/screens/settings/settingsScreenHelpers-01-settings-ui-state-key.js
 +++ b/js/ui/screens/settings/settingsScreenHelpers-01-settings-ui-state-key.js
-@@ -135,6 +135,7 @@ import { getLatestAppUpdate } from "../../../core/update/appUpdateService.js";
- import { showAppUpdatePrompt } from "../../components/appUpdatePrompt.js";
+@@ -130,11 +130,8 @@ import {
  
+ import { renderLoadingIndicator } from "../../components/loadingIndicator.js";
+ 
+-import { getLatestAppUpdate } from "../../../core/update/appUpdateService.js";
+-
+-import { showAppUpdatePrompt } from "../../components/appUpdatePrompt.js";
+-
  import { formatSettingsVersionLabel } from "./settingsScreenHelpers-04-row-icons.js";
 +import { LIVE_TV_THEME_OPTIONS } from "../../../livetv/liveTvThemes.js";
  
  export const SETTINGS_UI_STATE_KEY = "settingsScreenUiState";
  
-@@ -251,7 +252,8 @@ export const THEME_OPTIONS = [
+@@ -251,7 +248,8 @@ export const THEME_OPTIONS = [
      color: "#fb8c00",
      onColor: "#ffffff"
    },
@@ -14002,11 +14121,37 @@ index b0d348613a306b28e436702412177dbef9621898..5a29b94225de854a25c51deb543f9571
  ];
  
  export const FONT_OPTIONS = [
+diff --git a/js/ui/screens/settings/settingsScreenHelpers-02-available-languages.js b/js/ui/screens/settings/settingsScreenHelpers-02-available-languages.js
+index be228d67abd140484b6d753a87537d39e665ff63..883c13473f0bf16a066f45aa6c4a5b8dd65081ac 100644
+--- a/js/ui/screens/settings/settingsScreenHelpers-02-available-languages.js
++++ b/js/ui/screens/settings/settingsScreenHelpers-02-available-languages.js
+@@ -128,10 +128,6 @@ import {
+ 
+ import { renderLoadingIndicator } from "../../components/loadingIndicator.js";
+ 
+-import { getLatestAppUpdate } from "../../../core/update/appUpdateService.js";
+-
+-import { showAppUpdatePrompt } from "../../components/appUpdatePrompt.js";
+-
+ import { translateOptionLabel } from "./settingsScreenHelpers-04-row-icons.js";
+ 
+ export const AVAILABLE_LANGUAGES = [
 diff --git a/js/ui/screens/settings/settingsScreenHelpers-03-clamp-subtitle-text-opacity.js b/js/ui/screens/settings/settingsScreenHelpers-03-clamp-subtitle-text-opacity.js
-index 57df0289e6cb0e44f57da5b34582d3302d668cdf..a4c1baa526deaff094413dfa99f6883cf83b3f92 100644
+index 57df0289e6cb0e44f57da5b34582d3302d668cdf..4424ced1faf68dfe8457509b9d26b121de1d2f24 100644
 --- a/js/ui/screens/settings/settingsScreenHelpers-03-clamp-subtitle-text-opacity.js
 +++ b/js/ui/screens/settings/settingsScreenHelpers-03-clamp-subtitle-text-opacity.js
-@@ -310,6 +310,7 @@ export const SECTION_META = [
+@@ -128,10 +128,6 @@ import {
+ 
+ import { renderLoadingIndicator } from "../../components/loadingIndicator.js";
+ 
+-import { getLatestAppUpdate } from "../../../core/update/appUpdateService.js";
+-
+-import { showAppUpdatePrompt } from "../../components/appUpdatePrompt.js";
+-
+ import { AVAILABLE_LANGUAGES } from "./settingsScreenHelpers-02-available-languages.js";
+ 
+ export function clampSubtitleTextOpacity(value) {
+@@ -310,6 +306,7 @@ export const SECTION_META = [
      subtitleKey: "settings.sections.contentDiscovery.subtitle",
      subtitle: "Add-ons, plugins, catalogs, and discovery sources"
    },
@@ -14014,7 +14159,7 @@ index 57df0289e6cb0e44f57da5b34582d3302d668cdf..a4c1baa526deaff094413dfa99f6883c
    {
      id: "plugins",
      labelKey: "settings.sections.plugins.label",
-@@ -355,6 +356,7 @@ export const SECTION_ICONS = {
+@@ -355,6 +352,7 @@ export const SECTION_ICONS = {
    appearance: "palette",
    layout: "grid_view",
    contentDiscovery: "explore",
@@ -14022,6 +14167,111 @@ index 57df0289e6cb0e44f57da5b34582d3302d668cdf..a4c1baa526deaff094413dfa99f6883c
    plugins: "build",
    integration: "link",
    streams: "style",
+diff --git a/js/ui/screens/settings/settingsScreenHelpers-04-row-icons.js b/js/ui/screens/settings/settingsScreenHelpers-04-row-icons.js
+index d86f5486498fe6f55695437497121f65c2884b7c..36c5d72bcad183c93cef7d1807e57486fed06d8a 100644
+--- a/js/ui/screens/settings/settingsScreenHelpers-04-row-icons.js
++++ b/js/ui/screens/settings/settingsScreenHelpers-04-row-icons.js
+@@ -128,10 +128,6 @@ import {
+ 
+ import { renderLoadingIndicator } from "../../components/loadingIndicator.js";
+ 
+-import { getLatestAppUpdate } from "../../../core/update/appUpdateService.js";
+-
+-import { showAppUpdatePrompt } from "../../components/appUpdatePrompt.js";
+-
+ import { SECTION_ICONS } from "./settingsScreenHelpers-03-clamp-subtitle-text-opacity.js";
+ 
+ export const ROW_ICONS = {
+diff --git a/js/ui/screens/settings/settingsScreenHelpers-05-mask-value.js b/js/ui/screens/settings/settingsScreenHelpers-05-mask-value.js
+index 562f5e70ab49a45048cac721e02fdee29c077ab0..06ecacf3f2751aca7e347b51f0ae395203c9ebbe 100644
+--- a/js/ui/screens/settings/settingsScreenHelpers-05-mask-value.js
++++ b/js/ui/screens/settings/settingsScreenHelpers-05-mask-value.js
+@@ -128,10 +128,6 @@ import {
+ 
+ import { renderLoadingIndicator } from "../../components/loadingIndicator.js";
+ 
+-import { getLatestAppUpdate } from "../../../core/update/appUpdateService.js";
+-
+-import { showAppUpdatePrompt } from "../../components/appUpdatePrompt.js";
+-
+ import { FONT_OPTIONS, LANGUAGE_OPTIONS } from "./settingsScreenHelpers-01-settings-ui-state-key.js";
+ import { translateOptionLabel, t, escapeHtml } from "./settingsScreenHelpers-04-row-icons.js";
+ import {
+diff --git a/js/ui/screens/settings/settingsScreenHelpers-06-debrid-rule-rows.js b/js/ui/screens/settings/settingsScreenHelpers-06-debrid-rule-rows.js
+index fe4e80615817791fd72a9a213791c8da8167195c..a9832c8d01168edca6814ab29a49c6ac675aa475 100644
+--- a/js/ui/screens/settings/settingsScreenHelpers-06-debrid-rule-rows.js
++++ b/js/ui/screens/settings/settingsScreenHelpers-06-debrid-rule-rows.js
+@@ -128,10 +128,6 @@ import {
+ 
+ import { renderLoadingIndicator } from "../../components/loadingIndicator.js";
+ 
+-import { getLatestAppUpdate } from "../../../core/update/appUpdateService.js";
+-
+-import { showAppUpdatePrompt } from "../../components/appUpdatePrompt.js";
+-
+ import { debridOptionList } from "./settingsScreenHelpers-05-mask-value.js";
+ 
+ export function debridRuleRows(preferences = {}) {
+diff --git a/js/ui/screens/settings/settingsScreenHelpers-07-normalize-tmdb-language-code.js b/js/ui/screens/settings/settingsScreenHelpers-07-normalize-tmdb-language-code.js
+index 5347779f27371c5f517cf97b6a4e55106ee3a02c..327f917c25481139053e24aa332c60b70eed0494 100644
+--- a/js/ui/screens/settings/settingsScreenHelpers-07-normalize-tmdb-language-code.js
++++ b/js/ui/screens/settings/settingsScreenHelpers-07-normalize-tmdb-language-code.js
+@@ -128,10 +128,6 @@ import {
+ 
+ import { renderLoadingIndicator } from "../../components/loadingIndicator.js";
+ 
+-import { getLatestAppUpdate } from "../../../core/update/appUpdateService.js";
+-
+-import { showAppUpdatePrompt } from "../../components/appUpdatePrompt.js";
+-
+ import { normalizeSelectableSubtitleLanguageCode } from "./settingsScreenHelpers-06-debrid-rule-rows.js";
+ import { translateOptionLabel, t, clamp } from "./settingsScreenHelpers-04-row-icons.js";
+ import { PREFERRED_SUBTITLE_LANGUAGE_OPTIONS } from "./settingsScreenHelpers-02-available-languages.js";
+diff --git a/js/ui/screens/settings/settingsScreenHelpers-08-update-settings-scroll-indicators.js b/js/ui/screens/settings/settingsScreenHelpers-08-update-settings-scroll-indicators.js
+index 2d33ee0ccac9459167e48163a32fca5ae08f7168..b4eb91ae0cce8f312bd25859e1cf3437f81f1176 100644
+--- a/js/ui/screens/settings/settingsScreenHelpers-08-update-settings-scroll-indicators.js
++++ b/js/ui/screens/settings/settingsScreenHelpers-08-update-settings-scroll-indicators.js
+@@ -129,10 +129,6 @@ import {
+ 
+ import { renderLoadingIndicator } from "../../components/loadingIndicator.js";
+ 
+-import { getLatestAppUpdate } from "../../../core/update/appUpdateService.js";
+-
+-import { showAppUpdatePrompt } from "../../components/appUpdatePrompt.js";
+-
+ import { getScrollMax, getScrollPosition } from "./settingsScreenHelpers-07-normalize-tmdb-language-code.js";
+ import { SECTION_META } from "./settingsScreenHelpers-03-clamp-subtitle-text-opacity.js";
+ import { arePluginsSupported } from "./settingsScreenHelpers-04-row-icons.js";
+diff --git a/js/ui/screens/settings/settingsScreenHelpers-09-update-settings-marquee-targets.js b/js/ui/screens/settings/settingsScreenHelpers-09-update-settings-marquee-targets.js
+index 1f863538436b755d6010759cb8390db09375c173..53c801ddc3a0b5149e53b393224cb79b248ef2d9 100644
+--- a/js/ui/screens/settings/settingsScreenHelpers-09-update-settings-marquee-targets.js
++++ b/js/ui/screens/settings/settingsScreenHelpers-09-update-settings-marquee-targets.js
+@@ -128,10 +128,6 @@ import {
+ 
+ import { renderLoadingIndicator } from "../../components/loadingIndicator.js";
+ 
+-import { getLatestAppUpdate } from "../../../core/update/appUpdateService.js";
+-
+-import { showAppUpdatePrompt } from "../../components/appUpdatePrompt.js";
+-
+ import {
+   SETTINGS_MARQUEE_VELOCITY_PX_PER_SECOND,
+   SETTINGS_RAIL_SCROLL_TARGET_RATIO,
+diff --git a/js/ui/screens/settings/settingsScreenHelpers-10-create-default-expanded-state.js b/js/ui/screens/settings/settingsScreenHelpers-10-create-default-expanded-state.js
+index ea3621d55f46b3a3f03891765ef9f992ce50620e..566aa68ef8c6fc177c75aed227a3520c27dce1b0 100644
+--- a/js/ui/screens/settings/settingsScreenHelpers-10-create-default-expanded-state.js
++++ b/js/ui/screens/settings/settingsScreenHelpers-10-create-default-expanded-state.js
+@@ -128,10 +128,6 @@ import {
+ 
+ import { renderLoadingIndicator } from "../../components/loadingIndicator.js";
+ 
+-import { getLatestAppUpdate } from "../../../core/update/appUpdateService.js";
+-
+-import { showAppUpdatePrompt } from "../../components/appUpdatePrompt.js";
+-
+ import { SETTINGS_UI_STATE_KEY } from "./settingsScreenHelpers-01-settings-ui-state-key.js";
+ 
+ export function createDefaultExpandedState(sectionId) {
 diff --git a/js/ui/screens/settings/settingsScreenMethods-01-get-current-rail-scroll-top.js b/js/ui/screens/settings/settingsScreenMethods-01-get-current-rail-scroll-top.js
 index b52c58991a74ac533faa71a43caf1f58191766af..e9e3e1e85f296ef90d553fd54dcce2036a54fbed 100644
 --- a/js/ui/screens/settings/settingsScreenMethods-01-get-current-rail-scroll-top.js
@@ -14063,7 +14313,7 @@ index b52c58991a74ac533faa71a43caf1f58191766af..e9e3e1e85f296ef90d553fd54dcce203
          if (!this.isMounted || !this.model) return;
          const previous = this.model.memberAccess || {};
 diff --git a/js/ui/screens/settings/settingsScreenMethods-12-render-trakt-stats-strip.js b/js/ui/screens/settings/settingsScreenMethods-12-render-trakt-stats-strip.js
-index cbac1768fa011b0f014610c26174970d90b26f81..c88653794ca21c251937c372f40b81c5a069aa6e 100644
+index cbac1768fa011b0f014610c26174970d90b26f81..dd286c9edd10d93bbd75f54d2ef1ca99eb223dbc 100644
 --- a/js/ui/screens/settings/settingsScreenMethods-12-render-trakt-stats-strip.js
 +++ b/js/ui/screens/settings/settingsScreenMethods-12-render-trakt-stats-strip.js
 @@ -1,3 +1,4 @@
@@ -14071,7 +14321,37 @@ index cbac1768fa011b0f014610c26174970d90b26f81..c88653794ca21c251937c372f40b81c5
  import { renderAmbientSection } from "./settingsAmbientSection.js";
  import { renderWatchPartySection } from "./settingsWatchPartySection.js";
  /* eslint-disable no-unused-vars */
-@@ -189,6 +190,7 @@ export function createSettingsScreenMethods12() {
+@@ -11,7 +12,6 @@ export function createSettingsScreenMethods12() {
+     bindRootSidebarEvents,
+     renderRootSidebar,
+     getLatestAppUpdate,
+-    showAppUpdatePrompt,
+     CURRENT_APP_VERSION,
+     SETTINGS_VERSION_LABEL,
+     PRIVACY_URL,
+@@ -122,12 +122,19 @@ export function createSettingsScreenMethods12() {
+       this.actionMap.set("about:supporters", () => Router.navigate("supportersContributors"));
+       this.actionMap.set("about:licenses", () => Router.navigate("licensesAttributions"));
+       this.actionMap.set("about:checkUpdates", async () => {
++        // A TV app cannot install its own package, so this only reports what is available:
++        // the download and install happen on a computer with the Nuvio TV Smart Installer.
+         this.aboutUpdateStatus = t("update_checking", {}, "Checking for updates…");
+         await this.render({ refreshModel: false });
+         try {
+           const update = await getLatestAppUpdate({ currentVersion: CURRENT_APP_VERSION });
+-          this.aboutUpdateStatus = update ? String(update.tag || "") : t("update_latest_version", {}, "You’re using the latest version.");
+-          if (update) showAppUpdatePrompt(update);
++          this.aboutUpdateStatus = update
++            ? t(
++                "update_installer_required",
++                {},
++                "Use Nuvio TV Installer to update the app on your TV."
++              ) + " " + String(update.tag || "")
++            : t("update_latest_version", {}, "You’re using the latest version.");
+         } catch (_) {
+           this.aboutUpdateStatus = t("update_error_check_failed", {}, "Update check failed");
+         }
+@@ -189,6 +196,7 @@ export function createSettingsScreenMethods12() {
        if (section.id === "ambient") return renderAmbientSection.call(this);
        if (section.id === "layout") return this.renderLayoutSection(model);
        if (section.id === "contentDiscovery") return this.renderContentDiscoverySection();

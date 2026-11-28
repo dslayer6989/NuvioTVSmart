@@ -128,10 +128,6 @@ import {
 
 import { renderLoadingIndicator } from "../../components/loadingIndicator.js";
 
-import { getLatestAppUpdate } from "../../../core/update/appUpdateService.js";
-
-import { showAppUpdatePrompt } from "../../components/appUpdatePrompt.js";
-
 import {
   SETTINGS_MARQUEE_VELOCITY_PX_PER_SECOND,
   SETTINGS_RAIL_SCROLL_TARGET_RATIO,

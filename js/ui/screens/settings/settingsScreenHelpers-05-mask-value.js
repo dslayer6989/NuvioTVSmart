@@ -128,10 +128,6 @@ import {
 
 import { renderLoadingIndicator } from "../../components/loadingIndicator.js";
 
-import { getLatestAppUpdate } from "../../../core/update/appUpdateService.js";
-
-import { showAppUpdatePrompt } from "../../components/appUpdatePrompt.js";
-
 import { FONT_OPTIONS, LANGUAGE_OPTIONS } from "./settingsScreenHelpers-01-settings-ui-state-key.js";
 import { translateOptionLabel, t, escapeHtml } from "./settingsScreenHelpers-04-row-icons.js";
 import {

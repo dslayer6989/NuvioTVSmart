@@ -128,10 +128,6 @@ import {
 
 import { renderLoadingIndicator } from "../../components/loadingIndicator.js";
 
-import { getLatestAppUpdate } from "../../../core/update/appUpdateService.js";
-
-import { showAppUpdatePrompt } from "../../components/appUpdatePrompt.js";
-
 import { AVAILABLE_LANGUAGES } from "./settingsScreenHelpers-02-available-languages.js";
 
 export function clampSubtitleTextOpacity(value) {

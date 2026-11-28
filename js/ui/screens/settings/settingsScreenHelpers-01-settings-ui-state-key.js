@@ -130,10 +130,6 @@ import {
 
 import { renderLoadingIndicator } from "../../components/loadingIndicator.js";
 
-import { getLatestAppUpdate } from "../../../core/update/appUpdateService.js";
-
-import { showAppUpdatePrompt } from "../../components/appUpdatePrompt.js";
-
 import { formatSettingsVersionLabel } from "./settingsScreenHelpers-04-row-icons.js";
 import { LIVE_TV_THEME_OPTIONS } from "../../../livetv/liveTvThemes.js";
 

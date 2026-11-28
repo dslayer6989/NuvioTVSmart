@@ -128,10 +128,6 @@ import {
 
 import { renderLoadingIndicator } from "../../components/loadingIndicator.js";
 
-import { getLatestAppUpdate } from "../../../core/update/appUpdateService.js";
-
-import { showAppUpdatePrompt } from "../../components/appUpdatePrompt.js";
-
 import { normalizeSelectableSubtitleLanguageCode } from "./settingsScreenHelpers-06-debrid-rule-rows.js";
 import { translateOptionLabel, t, clamp } from "./settingsScreenHelpers-04-row-icons.js";
 import { PREFERRED_SUBTITLE_LANGUAGE_OPTIONS } from "./settingsScreenHelpers-02-available-languages.js";

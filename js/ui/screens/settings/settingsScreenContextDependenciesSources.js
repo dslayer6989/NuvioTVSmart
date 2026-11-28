@@ -136,10 +136,6 @@ export {
 
 export { renderLoadingIndicator } from "../../components/loadingIndicator.js";
 
-export { getLatestAppUpdate } from "../../../core/update/appUpdateService.js";
-
-export { showAppUpdatePrompt } from "../../components/appUpdatePrompt.js";
-
 export {
   SETTINGS_UI_STATE_KEY,
   SETTINGS_RAIL_SCROLL_TARGET_RATIO,

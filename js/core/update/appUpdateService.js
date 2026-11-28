@@ -1,4 +1,6 @@
-const LATEST_RELEASE_URL = "https://api.github.com/repos/NuvioMedia/NuvioTVSmart/releases/latest";
+// Live TV releases are published by dslayer6989; NuvioMedia's packages are the plain Nuvio TV
+// app with no Live TV, so only dslayer6989's releases are ever reported.
+const LATEST_RELEASE_URL = "https://api.github.com/repos/dslayer6989/NuvioTVSmart/releases/latest";
 const DEFAULT_TIMEOUT_MS = 8000;
 const DEFAULT_RETRY_DELAY_MS = 2000;
 const DEFAULT_MAX_ATTEMPTS = 2;
