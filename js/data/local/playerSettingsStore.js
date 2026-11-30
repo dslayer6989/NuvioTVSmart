@@ -9,6 +9,28 @@ import {
   SUBTITLE_TEXT_OPACITY_DEFAULT,
   normalizeSubtitleTextOpacity
 } from "../../core/player/subtitleTextOpacity.js";
+import {
+  SOURCE_FALLBACK_MAX_SOURCES_DEFAULT,
+  SOURCE_FALLBACK_MAX_SOURCES_MAX,
+  SOURCE_FALLBACK_MAX_SOURCES_MIN,
+  SOURCE_STARTUP_TIMEOUT_SECONDS_DEFAULT,
+  SOURCE_STARTUP_TIMEOUT_SECONDS_MAX,
+  SOURCE_STARTUP_TIMEOUT_SECONDS_MIN,
+  SOURCE_STARTUP_TIMEOUT_SECONDS_STEP
+} from "../../core/player/sourceFallback.js";
+import {
+  SUBTITLE_APPEARANCE_DEFAULTS,
+  normalizeSubtitleAppearance
+} from "../../core/player/subtitleAppearance.js";
+import {
+  AUTO_SYNC_DEFAULT_TOLERANCE_MS,
+  AUTO_SYNC_TOLERANCE_OPTIONS_MS
+} from "../../core/player/subtitleAutoSyncEngine.js";
+import {
+  HDR_BRIGHTNESS_DEFAULT,
+  normalizeHdrBrightness,
+  normalizeHdrTextColor
+} from "../../core/player/hdrSubtitleStyle.js";
 
 const KEY = "playerSettings";
 
@@ -29,6 +51,7 @@ const DEFAULTS = {
   secondaryPreferredAudioLanguage: "none",
   trailerAutoplay: true,
   trailerDelaySeconds: 7,
+  trailerSubtitles: false,
   skipIntroEnabled: true,
   loadingOverlayEnabled: true,
   showPlayerLoadingStatus: true,
@@ -41,12 +64,17 @@ const DEFAULTS = {
   stillWatchingEnabled: false,
   stillWatchingEpisodeThreshold: 3,
   osdClockEnabled: true,
+  // Android "Show Chapters" (exo_chapters_enabled): marks, chapter title and the
+  // chapters panel. Chapters still feed skip intro when it is off.
+  chaptersEnabled: false,
+  chapterTitleEnabled: true,
   subtitleRenderMode: "native",
   subtitleStyle: {
     fontSize: 100,
     textColor: "#FFFFFF",
     textOpacity: SUBTITLE_TEXT_OPACITY_DEFAULT,
     bold: false,
+    stripSdh: false,
     outlineEnabled: true,
     outlineColor: "#000000",
     backgroundColor: "#00000000",
@@ -54,8 +82,16 @@ const DEFAULTS = {
     verticalOffsetContract: SUBTITLE_VERTICAL_OFFSET_CONTRACT,
     preferredLanguage: "en",
     secondaryPreferredLanguage: "off",
-    useForcedSubtitles: false,
-    showOnlyPreferredLanguages: false
+    useForcedSubtitles: true,
+    showOnlyPreferredLanguages: false,
+    autoSyncEnabled: true,
+    autoSyncToleranceMs: AUTO_SYNC_DEFAULT_TOLERANCE_MS,
+    autoSyncThorough: true,
+    hdrStyleEnabled: false,
+    hdrTextColor: "#FFFFFF",
+    hdrBrightness: HDR_BRIGHTNESS_DEFAULT,
+    hdrDimPlayerControls: false,
+    ...SUBTITLE_APPEARANCE_DEFAULTS
   },
   audioAmplificationDb: 0,
   persistAudioAmplification: false,
@@ -70,8 +106,37 @@ const DEFAULTS = {
   streamAutoPlayReuseBingeGroup: false,
   streamReuseLastLinkEnabled: false,
   streamReuseLastLinkCacheHours: 24,
-  streamAutoPlayTimeoutSeconds: 3
+  streamAutoPlayTimeoutSeconds: 3,
+  // Android "Fallback to next matching source on failure" (device-local, not synced).
+  streamAutoPlayFallbackOnFailure: false,
+  streamAutoPlayFallbackMaxSources: SOURCE_FALLBACK_MAX_SOURCES_DEFAULT,
+  streamAutoPlayFallbackStartupTimeoutSeconds: SOURCE_STARTUP_TIMEOUT_SECONDS_DEFAULT
 };
+
+// Android keeps the tolerance only once the viewer picks one and otherwise uses its 300 ms
+// default. Smart stored the old 0 ms default with every settings write, so a 0 nobody chose
+// moves to the new default; a value picked in Settings is kept as is.
+function normalizeAutoSyncToleranceMs(subtitleStyle = {}) {
+  const tolerance = Math.trunc(Number(subtitleStyle.autoSyncToleranceMs));
+  if (!AUTO_SYNC_TOLERANCE_OPTIONS_MS.includes(tolerance)) {
+    return AUTO_SYNC_DEFAULT_TOLERANCE_MS;
+  }
+  return tolerance === 0 && subtitleStyle.autoSyncToleranceChosen !== true
+    ? AUTO_SYNC_DEFAULT_TOLERANCE_MS
+    : tolerance;
+}
+
+function normalizeIntInRange(value, min, max, fallback, step = 1) {
+  const number = Math.trunc(Number(value));
+  if (!Number.isFinite(number)) {
+    return fallback;
+  }
+  const clamped = Math.min(max, Math.max(min, number));
+  return min + Math.round((clamped - min) / step) * step;
+}
+
+/** The stored subtitle style defaults, for "Reset Appearance". */
+export const DEFAULT_SUBTITLE_STYLE = Object.freeze({ ...DEFAULTS.subtitleStyle });
 
 const STREAM_AUTO_PLAY_MODES = ["MANUAL", "FIRST_STREAM", "REGEX_MATCH"];
 const STREAM_AUTO_PLAY_SOURCES = ["ALL_SOURCES", "INSTALLED_ADDONS_ONLY", "ENABLED_PLUGINS_ONLY"];
@@ -246,6 +311,7 @@ export function normalizePlayerSettings(settings = {}) {
   );
   subtitleStyle.verticalOffsetContract = SUBTITLE_VERTICAL_OFFSET_CONTRACT;
   subtitleStyle.textOpacity = normalizeSubtitleTextOpacity(subtitleStyle.textOpacity);
+  Object.assign(subtitleStyle, normalizeSubtitleAppearance(subtitleStyle));
   let preferredLanguage = normalizeSelectableSubtitleLanguageCode(
     subtitleStyle.preferredLanguage ?? persistentSettings.subtitleLanguage,
     DEFAULTS.subtitleStyle.preferredLanguage
@@ -293,6 +359,7 @@ export function normalizePlayerSettings(settings = {}) {
       15,
       Math.max(0, Math.trunc(Number(persistentSettings.trailerDelaySeconds ?? 7)) || 0)
     ),
+    trailerSubtitles: persistentSettings.trailerSubtitles === true,
     loadingOverlayEnabled: persistentSettings.loadingOverlayEnabled !== false,
     showPlayerLoadingStatus: persistentSettings.showPlayerLoadingStatus !== false,
     pauseOverlayEnabled: persistentSettings.pauseOverlayEnabled !== false,
@@ -333,6 +400,20 @@ export function normalizePlayerSettings(settings = {}) {
     streamReuseLastLinkCacheHours: normalizeReuseLastLinkCacheHours(
       persistentSettings.streamReuseLastLinkCacheHours
     ),
+    streamAutoPlayFallbackOnFailure: persistentSettings.streamAutoPlayFallbackOnFailure === true,
+    streamAutoPlayFallbackMaxSources: normalizeIntInRange(
+      persistentSettings.streamAutoPlayFallbackMaxSources,
+      SOURCE_FALLBACK_MAX_SOURCES_MIN,
+      SOURCE_FALLBACK_MAX_SOURCES_MAX,
+      SOURCE_FALLBACK_MAX_SOURCES_DEFAULT
+    ),
+    streamAutoPlayFallbackStartupTimeoutSeconds: normalizeIntInRange(
+      persistentSettings.streamAutoPlayFallbackStartupTimeoutSeconds,
+      SOURCE_STARTUP_TIMEOUT_SECONDS_MIN,
+      SOURCE_STARTUP_TIMEOUT_SECONDS_MAX,
+      SOURCE_STARTUP_TIMEOUT_SECONDS_DEFAULT,
+      SOURCE_STARTUP_TIMEOUT_SECONDS_STEP
+    ),
     streamAutoPlayTimeoutSeconds: normalizeStreamAutoPlayTimeout(
       persistentSettings.streamAutoPlayTimeoutSeconds
     ),
@@ -357,6 +438,10 @@ export function normalizePlayerSettings(settings = {}) {
       settings.stillWatchingEpisodeThreshold ?? DEFAULTS.stillWatchingEpisodeThreshold
     ),
     osdClockEnabled: Boolean(persistentSettings.osdClockEnabled ?? DEFAULTS.osdClockEnabled),
+    chaptersEnabled: Boolean(persistentSettings.chaptersEnabled ?? DEFAULTS.chaptersEnabled),
+    chapterTitleEnabled: Boolean(
+      persistentSettings.chapterTitleEnabled ?? DEFAULTS.chapterTitleEnabled
+    ),
     subtitlesEnabled: true,
     secondaryPreferredAudioLanguage: (() => {
       const normalized = String(
@@ -373,10 +458,19 @@ export function normalizePlayerSettings(settings = {}) {
     secondarySubtitleLanguage: secondaryPreferredLanguage,
     subtitleStyle: {
       ...subtitleStyle,
+      stripSdh: subtitleStyle.stripSdh === true,
       preferredLanguage,
       secondaryPreferredLanguage,
       useForcedSubtitles,
-      showOnlyPreferredLanguages: Boolean(subtitleStyle.showOnlyPreferredLanguages)
+      showOnlyPreferredLanguages: Boolean(subtitleStyle.showOnlyPreferredLanguages),
+      autoSyncEnabled: subtitleStyle.autoSyncEnabled === true,
+      autoSyncToleranceMs: normalizeAutoSyncToleranceMs(subtitleStyle),
+      autoSyncToleranceChosen: subtitleStyle.autoSyncToleranceChosen === true,
+      autoSyncThorough: subtitleStyle.autoSyncThorough !== false,
+      hdrStyleEnabled: subtitleStyle.hdrStyleEnabled === true,
+      hdrTextColor: normalizeHdrTextColor(subtitleStyle.hdrTextColor),
+      hdrBrightness: normalizeHdrBrightness(subtitleStyle.hdrBrightness),
+      hdrDimPlayerControls: subtitleStyle.hdrDimPlayerControls === true
     }
   };
 }

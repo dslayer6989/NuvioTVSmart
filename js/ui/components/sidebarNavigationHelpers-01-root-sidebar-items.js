@@ -12,6 +12,8 @@ import { I18n } from "../../i18n/index.js";
 
 import { getTvRuntimePerformanceProfile } from "../../platform/tvRuntimePerformance.js";
 
+import { BoundedCache } from "../../core/util/boundedCache.js";
+
 export const ROOT_SIDEBAR_ITEMS = [
   {
     action: "gotoHome",
@@ -147,6 +149,10 @@ export function getSidebarTextFitTargets(container) {
   );
 }
 
+const MAX_SIDEBAR_LABEL_FIT_CACHE = 128;
+const fittedSidebarLabelState = new WeakMap();
+const sidebarLabelFitCache = new BoundedCache(MAX_SIDEBAR_LABEL_FIT_CACHE);
+
 export function fitSidebarLabel(node, minFontSizePx) {
   if (!node || !node.isConnected) {
     return false;
@@ -155,6 +161,27 @@ export function fitSidebarLabel(node, minFontSizePx) {
   const targetWidth = node.getBoundingClientRect().width;
   if (!Number.isFinite(targetWidth) || targetWidth <= 0) {
     return false;
+  }
+
+  const minSize = Math.max(12, Number(minFontSizePx) || 12);
+  const text = String(node.textContent || "").trim();
+  const prevNodeState = fittedSidebarLabelState.get(node);
+  if (prevNodeState && prevNodeState.text === text && prevNodeState.width === targetWidth && prevNodeState.minSize === minSize) {
+    node.style.fontSize = prevNodeState.fontSize;
+    return true;
+  }
+
+  // The fitted size only depends on the label text, the CSS class that sets the
+  // base size, the viewport (vw sizing), the slot width and the floor. Reuse it
+  // instead of paying the layout reflow again: the key carries the exact width,
+  // so a reused entry can never bring back the sub-pixel overflow that #1335
+  // fixed.
+  const cacheKey = text ? `${globalThis?.innerWidth || 0}|${node.className || ""}|${text}|${targetWidth}|${minSize}` : "";
+  if (cacheKey && sidebarLabelFitCache.has(cacheKey)) {
+    const cachedFontSize = sidebarLabelFitCache.get(cacheKey);
+    fittedSidebarLabelState.set(node, { text, width: targetWidth, minSize, fontSize: cachedFontSize });
+    node.style.fontSize = cachedFontSize;
+    return true;
   }
 
   const previousInlineSize = node.style.fontSize;
@@ -166,13 +193,18 @@ export function fitSidebarLabel(node, minFontSizePx) {
     return false;
   }
 
+  // Do not tolerate a rounded 1px overflow: layout overflows fractionally and
+  // an ellipsis replaces the tail of the label even for a sub-pixel overrun.
   const currentWidth = node.scrollWidth;
-  if (currentWidth <= node.clientWidth + 1) {
+  if (currentWidth <= node.clientWidth) {
     node.style.fontSize = "";
+    fittedSidebarLabelState.set(node, { text, width: targetWidth, minSize, fontSize: "" });
+    if (cacheKey) {
+      sidebarLabelFitCache.set(cacheKey, "");
+    }
     return true;
   }
 
-  const minSize = Math.max(12, Number(minFontSizePx) || 12);
   let low = minSize;
   let high = computedSize;
   let best = minSize;
@@ -180,7 +212,7 @@ export function fitSidebarLabel(node, minFontSizePx) {
   for (let index = 0; index < 8 && high - low > 0.25; index += 1) {
     const mid = (low + high) / 2;
     node.style.fontSize = `${mid}px`;
-    if (node.scrollWidth <= node.clientWidth + 1) {
+    if (node.scrollWidth <= node.clientWidth) {
       best = mid;
       low = mid;
     } else {
@@ -188,27 +220,24 @@ export function fitSidebarLabel(node, minFontSizePx) {
     }
   }
 
-  node.style.fontSize = `${best}px`;
+  const finalFontSize = `${best}px`;
+  node.style.fontSize = finalFontSize;
+  fittedSidebarLabelState.set(node, { text, width: targetWidth, minSize, fontSize: finalFontSize });
+  if (cacheKey) {
+    sidebarLabelFitCache.set(cacheKey, finalFontSize);
+  }
   return true;
 }
 
 export function fitRootSidebarText(container) {
   const targets = getSidebarTextFitTargets(container);
   targets.forEach((node) => {
-    if (node.matches(".home-nav-label")) {
-      fitSidebarLabel(node, 24);
-      return;
-    }
     if (node.matches(".modern-sidebar-pill-label")) {
       fitSidebarLabel(node, 28);
       return;
     }
-    if (node.matches(".modern-sidebar-profile-name")) {
-      // Android TV AutoResizeText uses a 9sp floor; the Web TV canvas is 2x.
-      fitSidebarLabel(node, 18);
-      return;
-    }
-    fitSidebarLabel(node, 30);
+    // Android TV AutoResizeText uses a 9sp floor; the Web TV canvas is 2x.
+    fitSidebarLabel(node, 18);
   });
 }
 

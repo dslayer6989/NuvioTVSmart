@@ -1,9 +1,11 @@
+import { LivePlaybackWatchClock } from "./livePlaybackUi.js";
 /* eslint-disable no-unused-vars */
 import * as internals from "./playerScreenContext.js";
 
 export function initializePlayerMountState(params, initialStreamUrl) {
   const {
     aspectModeIndex,
+    ASPECT_MODE_DEFINITIONS,
     DeviceLocalPlayerPreferences,
     PostPlayRecommendationController,
     normalizePlayerEpisodeMetadata,
@@ -17,6 +19,9 @@ export function initializePlayerMountState(params, initialStreamUrl) {
     createSubtitleOptionVirtualState,
     normalizeParentalWarnings
   } = internals;
+  this.livePlaybackLatched = false;
+  this.liveDurationGrowth = null;
+  this.liveWatchClock = new LivePlaybackWatchClock();
   this.subtitles = [];
   this.embeddedSubtitleTracks = [];
   this.nextEpisodeTransitionMeta = null;
@@ -35,6 +40,11 @@ export function initializePlayerMountState(params, initialStreamUrl) {
   this.subtitleAutoSyncLoadedTrackKey = "";
   this.subtitleAutoSyncLoadToken = 0;
   this.subtitleAutoSyncCueFocusIndex = 0;
+  this.automaticSubtitleSyncRunToken = 0;
+  this.automaticSubtitleSyncTimer = null;
+  this.automaticSubtitleSyncStartupKey = "";
+  this.autoSyncStatus = null;
+  this.currentAddonSubtitleSource = null;
   this.subtitleDialogTab = "builtIn";
   this.subtitleDialogIndex = 0;
   this.subtitleLanguageRailIndex = 0;
@@ -60,6 +70,9 @@ export function initializePlayerMountState(params, initialStreamUrl) {
   this.startupAudioPreferenceApplied = false;
   this.startupAudioPreferenceApplying = false;
   this.startupAudioFallbackApplied = false;
+  this.userAudioTrackSelected = false;
+  this.tizenLateAudioPreferenceAttempted = false;
+  this.webOsLateAudioPreferenceAttempted = false;
   this.startupAudioTrackSetSignature = "";
   this.startupAudioPreferenceRetryTimer = null;
   this.startupAudioPreferenceRetryDeadline = 0;
@@ -71,6 +84,8 @@ export function initializePlayerMountState(params, initialStreamUrl) {
   this.htmlSubtitleCues = [];
   this.htmlSubtitleRenderFrame = null;
   this.htmlSubtitleRenderTimer = null;
+  this.htmlSubtitleRenderLoopActive = false;
+  this.htmlSubtitleCueIndex = null;
   this.avPlaySubtitleOverlayTimer = null;
   this.htmlSubtitleActiveCueKey = "";
   this.htmlSubtitleSelectedId = null;
@@ -130,7 +145,12 @@ export function initializePlayerMountState(params, initialStreamUrl) {
   this.streamCandidatesByVideoId = new Map();
   this.streamCandidatesLoadPromises = new Map();
 
-  this.aspectModeIndex = aspectModeIndex(DeviceLocalPlayerPreferences.getAspectMode());
+  const savedAspectMode = ASPECT_MODE_DEFINITIONS[aspectModeIndex(DeviceLocalPlayerPreferences.getAspectMode())].id;
+  // A mode this platform does not offer falls back to fit.
+  this.aspectModeIndex = Math.max(
+    0,
+    this.aspectModes.findIndex((mode) => mode.id === savedAspectMode)
+  );
   this.aspectToastTimer = null;
   this.speedDialogVisible = false;
   this.speedDialogIndex = Math.max(0, PLAYER_SPEEDS.indexOf(1));
@@ -188,6 +208,7 @@ export function initializePlayerMountState(params, initialStreamUrl) {
   this.nextEpisodeCardSourceName = "";
   this.nextEpisodeCardCountdownSec = null;
   this.nextEpisodeAutoplayAttemptedKey = "";
+  this.nextEpisodePrefetchAttemptedKey = "";
   this.consecutiveAutoPlayCount = Math.max(0, Math.trunc(Number(params.consecutiveAutoPlayCount || 0) || 0));
   this.stillWatchingPromptVisible = false;
   this.stillWatchingPromptCountdownSec = 0;
@@ -195,6 +216,8 @@ export function initializePlayerMountState(params, initialStreamUrl) {
   this.stillWatchingPromptFocusArmed = false;
   this.stillWatchingPromptFocus = "continue";
   this.playerBackNavigationInProgress = false;
+  this.playerFallbackNavigationInFlight = false;
+  this.playerHiddenExitPending = false;
   this.nextEpisodeCardDismissed = false;
   this.nextEpisodeBackExitArmed = false;
   this.postPlayPlaybackEnded = false;
@@ -216,7 +239,10 @@ export function initializePlayerMountState(params, initialStreamUrl) {
   this.postPlayPlayerSurfaceAnimationFrame = null;
   this.postPlayPlayerSurfaceAnimationUsesRaf = false;
   this.postPlayPlayerSurfaceRect = null;
+  this.postPlaySubtitleOutputHidden = false;
+  this.postPlayHiddenTextTrackIndexes = [];
   this.postPlayTrailerMedia = null;
+  this.postPlayTrailerPendingNode = null;
   this.postPlayTrailerMessageHandler = null;
   this.postPlayTrailerGeneration = 0;
   this.postPlayTrailerExitTimer = null;
@@ -248,6 +274,13 @@ export function initializePlayerMountState(params, initialStreamUrl) {
   this.parentalGuideLineAnimationFrame = null;
   this.parentalGuideLineProgress = 0;
   this.skipIntervals = [];
+  this.chapterSkipIntervalsLoaded = false;
+  this.chapterSkipIntervalsRetryAt = 0;
+  this.chapterProbeTimeouts = 0;
+  this.chaptersRequestToken = 0;
+  this.chaptersFetchInFlight = false;
+  this.skipIntroApiIntervals = [];
+  this.skipIntroChapterIntervals = [];
   this.activeSkipInterval = null;
   this.skipIntervalDismissed = false;
   this.skipIntroAutoHidden = false;
@@ -294,6 +327,7 @@ export function initializePlayerMountState(params, initialStreamUrl) {
   this.silentAudioFallbackCount = 0;
   this.maxSilentAudioFallbackCount = 1;
   this.lastPlaybackErrorAt = 0;
+  this.hasRetriedCurrentStreamAfter416 = false;
   this.failedPlaybackUrls = new Set();
   this.failedPlaybackStreamIds = new Set();
   this.playbackStallTimer = null;
@@ -358,9 +392,21 @@ export function initializePlayerMountState(params, initialStreamUrl) {
   this.controlFocusIndex = 0;
   this.controlsHideTimer = null;
   this.tickTimer = null;
+  this.uiTickPendingTimer = null;
+  this.lastUiTickAt = 0;
   this.skipIntervalCheckTimer = null;
   this.skipIntervalsRequestToken = Number(this.skipIntervalsRequestToken || 0);
   this.videoListeners = [];
   this.mediaSessionHandlersBound = false;
   this.mediaSessionActions = [];
+  this.hdrPlaybackSourceKey = "";
+  this.hdrPlaybackSourceUrl = "";
+  this.hdrPlaybackKey = "";
+  this.hdrPlaybackFirstCheckedAt = 0;
+  this.hdrPlaybackCheckedAt = 0;
+  this.currentPlaybackIsHdr = undefined;
+  this.hdrDimApplied = false;
+  this.hdrAwaitingStreamStart = false;
+  this.hdrAwaitingStreamStartToken = 0;
+  this.hdrPresentationSignature = "";
 }

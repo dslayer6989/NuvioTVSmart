@@ -2,12 +2,49 @@ import { MediaServerRepository, isMediaServerBase } from "../mediaserver/mediaSe
 import { safeApiCall } from "../../core/network/safeApiCall.js";
 import { selectCatalogEntries } from "../../core/util/catalogEntryMapper.js";
 import { CatalogApi } from "../remote/api/catalogApi.js";
+import { normalizeTmdbLogoUrl } from "../../core/tmdb/tmdbImageUrl.js";
 import { addonRepository } from "./addonRepository.js";
+
+// Each cached page holds up to a hundred mapped metas. Browsing Discover and
+// paginating rows used to grow the map for the life of the app; keep the most
+// recently used pages only (issue #1250).
+const MAX_CACHED_CATALOG_PAGES = 96;
+
+// Android has no catalog-response cache: every Home refresh re-requests page
+// one. On Smart TV the page cache exists to keep navigation cheap, so it is
+// bounded by the same freshness window Home uses; a page older than that is a
+// miss and Home's stale refresh bypasses the cache outright (issue #1905).
+const CATALOG_PAGE_CACHE_TTL_MS = 15 * 60 * 1000;
 
 class CatalogRepository {
   constructor() {
     this.catalogCache = new Map();
+    this.inFlightCatalogs = new Map();
     this.cacheGeneration = 0;
+  }
+
+  readCachedCatalog(cacheKey) {
+    const cached = this.catalogCache.get(cacheKey);
+    if (cached === undefined) {
+      return undefined;
+    }
+    if (cached.expiresAt <= Date.now()) {
+      this.catalogCache.delete(cacheKey);
+      return undefined;
+    }
+    // Re-insert so Map iteration order doubles as least-recently-used order.
+    this.catalogCache.delete(cacheKey);
+    this.catalogCache.set(cacheKey, cached);
+    return cached.row;
+  }
+
+  writeCachedCatalog(cacheKey, row) {
+    this.catalogCache.delete(cacheKey);
+    this.catalogCache.set(cacheKey, { row, expiresAt: Date.now() + CATALOG_PAGE_CACHE_TTL_MS });
+    while (this.catalogCache.size > MAX_CACHED_CATALOG_PAGES) {
+      const oldestKey = this.catalogCache.keys().next().value;
+      this.catalogCache.delete(oldestKey);
+    }
   }
 
   async getCatalog({
@@ -21,7 +58,8 @@ class CatalogRepository {
     skipStep = 100,
     extraArgs = {},
     supportsSkip = false,
-    signal = null
+    signal = null,
+    forceRefresh = false
   }) {
     if (isMediaServerBase(addonBaseUrl))
       return MediaServerRepository.catalog({
@@ -44,12 +82,25 @@ class CatalogRepository {
       supportsSkip
     });
 
-    const cached = this.catalogCache.get(cacheKey);
-    if (cached) {
-      return {
-        status: "success",
-        data: cached
-      };
+    // Share an in-flight request between identical concurrent calls, like
+    // metaRepository does. A caller that passes a signal keeps its own request
+    // so aborting it cannot affect anyone else.
+    const inFlightKey = signal ? null : cacheKey;
+    if (inFlightKey) {
+      const inFlight = this.inFlightCatalogs.get(inFlightKey);
+      if (inFlight) {
+        return inFlight;
+      }
+    }
+
+    if (!forceRefresh) {
+      const cached = this.readCachedCatalog(cacheKey);
+      if (cached) {
+        return {
+          status: "success",
+          data: cached
+        };
+      }
     }
 
     const url = this.buildCatalogUrl({
@@ -61,7 +112,7 @@ class CatalogRepository {
     });
 
     const cacheGeneration = this.cacheGeneration;
-    return safeApiCall(() =>
+    const request = safeApiCall(() =>
       CatalogApi.getCatalog(url, signal ? { signal } : {}).then((dto) => {
         const { metas, rawItemCount } = selectCatalogEntries(dto?.metas);
         const items = metas.map((meta) => ({
@@ -89,15 +140,30 @@ class CatalogRepository {
           nextSkip: hasMore ? skip + rawItemCount : skip
         };
 
-        if (cacheGeneration === this.cacheGeneration) this.catalogCache.set(cacheKey, row);
+        // An empty page is usually a transient addon or upstream failure. Keep
+        // it out of the response cache so the next Home request retries it,
+        // matching Android, which has no catalog-response cache.
+        if (cacheGeneration === this.cacheGeneration && items.length) {
+          this.writeCachedCatalog(cacheKey, row);
+        }
         return row;
       })
     );
+    if (inFlightKey) {
+      this.inFlightCatalogs.set(inFlightKey, request);
+      void request.then(() => {
+        if (this.inFlightCatalogs.get(inFlightKey) === request) {
+          this.inFlightCatalogs.delete(inFlightKey);
+        }
+      });
+    }
+    return request;
   }
 
   clearCache() {
     this.cacheGeneration += 1;
     this.catalogCache.clear();
+    this.inFlightCatalogs.clear();
   }
 
   buildCatalogUrl({ baseUrl, type, catalogId, skip = 0, extraArgs = {} }) {
@@ -168,7 +234,7 @@ class CatalogRepository {
       type: meta.type || "",
       poster: meta.poster || null,
       background: meta.background || null,
-      logo: meta.logo || null,
+      logo: normalizeTmdbLogoUrl(meta.logo) || null,
       description: meta.description || "",
       releaseInfo: meta.releaseInfo || "",
       runtime: meta.runtime ?? null,

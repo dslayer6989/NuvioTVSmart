@@ -63,7 +63,7 @@ export function createMetaDetailsScreenMethods10() {
               <div class="series-episode-image${presentation.shouldBlur ? " is-blurred" : ""}"
                    data-episode-thumb="${escapeAttribute(presentation.thumbnail)}"${presentation.thumbnail ? ` data-thumb="${escapeAttribute(presentation.thumbnail)}"` : ""}></div>
               <div class="series-episode-overlay"></div>
-              ${presentation.isWatched ? `<div class="series-episode-status complete">${renderWatchedBadgeGlyph()}</div>` : presentation.progressRatio < 0.02 ? `<div class="series-episode-status idle"></div>` : ""}
+              ${presentation.isWatched ? `<div class="series-episode-status complete">${renderWatchedBadgeGlyph()}</div>` : presentation.progressRatio < 0.02 && !presentation.isUnavailable ? `<div class="series-episode-status idle"></div>` : ""}
               ${presentation.isUnavailable ? `<div class="series-episode-unavailable">${escapeHtml(t("episodes_unavailable", {}, "Unavailable").toUpperCase())}</div>` : ""}
               <div class="series-episode-copy">
                 <div class="series-episode-badge">${escapeHtml(t("episodes_episode", {}, "Episode").toUpperCase())} ${Number(episode.episode || 0)}</div>
@@ -166,8 +166,18 @@ export function createMetaDetailsScreenMethods10() {
         if (Number(button?.dataset?.season || 0) !== Number(season)) {
           return false;
         }
+        // The first render runs before TMDB enrichment, so a later pass must be
+        // able to swap text tabs for the season posters that just arrived.
+        if (Boolean(this.getSeasonPoster(season)) !== button.classList.contains("series-season-btn-poster")) {
+          return false;
+        }
         const label = seasonLabel(season);
-        if (button.textContent.trim() !== label) {
+        const labelNode = button.querySelector(".series-season-poster-label");
+        if (labelNode) {
+          if (labelNode.textContent.trim() !== label) {
+            labelNode.textContent = label;
+          }
+        } else if (button.textContent.trim() !== label) {
           button.textContent = label;
         }
         button.classList.toggle("selected", season === this.selectedSeason);

@@ -1,3 +1,4 @@
+import { AddonEventDispatcher, AddonLibraryAction } from "./addonEventDispatcher.js";
 import { TraktAuthStore } from "../local/traktAuthStore.js";
 import { requestTraktRefreshAfterWatchAction } from "./traktActivityRefreshState.js";
 import {
@@ -11,8 +12,11 @@ import { WatchedItemsStore } from "../local/watchedItemsStore.js";
 import { ProfileManager } from "../../core/profile/profileManager.js";
 import { TraktSettingsStore, WatchProgressSource } from "../local/traktSettingsStore.js";
 import { SimklAuthStore } from "../local/simklAuthStore.js";
+import { MdbListAccount } from "./mdbListAccount.js";
+import { MdbListTracking, mdbMutationTarget } from "./mdbListTracking.js";
 import { SimklSyncService } from "./simklSyncService.js";
 import { TraktAuthService, requestJson as traktRequestJson } from "./traktAuthService.js";
+import { TraktEpisodeMappingService } from "./traktEpisodeMappingService.js";
 import { watchedItemIdentityValues, watchedItemsShareIdentity } from "./watchedIdentity.js";
 import { getSyncBackoffRemainingMs } from "../../core/sync/syncBackoffPolicy.js";
 import { registerSessionTeardownHandler } from "../../core/auth/sessionLifecycle.js";
@@ -143,7 +147,11 @@ function mergeTraktHistoryBodies(bodies = []) {
 
 async function writeTraktHistoryBatch(items = [], remove = false) {
   const bodies = [];
-  (Array.isArray(items) ? items : []).forEach((item) => {
+  // Episode marks are stored in the add-on's numbering; Trakt expects its own.
+  const mappedItems = await TraktEpisodeMappingService.remapItemsToTrakt(items).catch(() =>
+    Array.isArray(items) ? items : []
+  );
+  (Array.isArray(mappedItems) ? mappedItems : []).forEach((item) => {
     try {
       bodies.push(traktHistoryBody(item));
     } catch (error) {
@@ -539,11 +547,8 @@ async function deleteWatchedItemsFromCloud(items = [], profileId = activeProfile
   }
 }
 
-async function writeWatchedItemToProviders(item) {
-  return writeWatchedItemsToProviders([item]);
-}
-
-async function writeWatchedItemsToProviders(items = []) {
+async function writeWatchedItemsToProviders(items = [], mdbScope = null) {
+  let succeeded = true;
   const profileId = activeProfileId();
   const validItems = (Array.isArray(items) ? items : []).filter((item) => item?.contentId);
   if (!validItems.length) {
@@ -557,6 +562,15 @@ async function writeWatchedItemsToProviders(items = []) {
     }
   }
   if (activeProfileId() !== profileId) return;
+  if (mdbScope) {
+    try {
+      await MdbListTracking.writeHistory(validItems, false, mdbScope);
+    } catch (error) {
+      succeeded = false;
+      console.warn("MDBList watched history write failed", error.code || error.message);
+    }
+  }
+  if (activeProfileId() !== profileId) return;
   if (isTraktConnected()) {
     try {
       await writeTraktHistoryBatch(validItems, false);
@@ -564,11 +578,58 @@ async function writeWatchedItemsToProviders(items = []) {
       console.warn("Trakt watched history write failed", error);
     }
   }
+  return succeeded;
+}
+
+/** Android addonEpisodeVideoId: the episode's own video id, else contentId:season:episode. */
+function addonEpisodeVideoId(item = {}) {
+  const videoId = String(item.videoId || "").trim();
+  return videoId && videoId !== item.contentId
+    ? videoId
+    : `${item.contentId}:${item.season ?? 0}:${item.episode ?? 0}`;
+}
+
+/** Android emitAddonWatchedEvents: one event per title, its episodes in chunks of 100. */
+function emitAddonWatchedEvents(items = [], action) {
+  const groups = new Map();
+  items.forEach((item) => {
+    if (!item?.contentId) return;
+    const type = String(
+      item.contentType || item.type || (item.season != null ? "series" : "movie")
+    );
+    const key = `${type}\u0000${item.contentId}`;
+    if (!groups.has(key)) groups.set(key, { type, contentId: item.contentId, items: [] });
+    groups.get(key).items.push(item);
+  });
+  groups.forEach(({ type, contentId, items: groupItems }) => {
+    const episodes = groupItems.filter((item) => item.season != null || item.episode != null);
+    if (episodes.length < groupItems.length) {
+      AddonEventDispatcher.library(type, contentId, action);
+    } else {
+      AddonEventDispatcher.libraryVideos(
+        type,
+        contentId,
+        action,
+        episodes.map(addonEpisodeVideoId)
+      );
+    }
+  });
 }
 
 class WatchedItemsRepository {
   async getAll(limit = 2000, profileId = activeProfileId()) {
     const local = WatchedItemsStore.listForProfile(profileId);
+    if (
+      TraktSettingsStore.get().watchProgressSource === WatchProgressSource.MDBLIST &&
+      MdbListAccount.connected()
+    ) {
+      const remote = await MdbListTracking.getWatchedItems();
+      if (activeProfileId() !== String(profileId)) return [];
+      return limitWatchedItems(
+        [...remote, ...local.filter((item) => !mdbMutationTarget(item))],
+        limit
+      );
+    }
     if (shouldUseTrakt()) {
       const [remoteMovies, remoteShows] = await Promise.all([
         getTraktWatchedMovies(),
@@ -601,11 +662,21 @@ class WatchedItemsRepository {
 
   async isWatched(contentId, options = {}) {
     const allowEpisodeEntries = Boolean(options?.allowEpisodeEntries);
-    const all = await this.getAll();
+    const all = await this.getAll(
+      TraktSettingsStore.get().watchProgressSource === WatchProgressSource.MDBLIST &&
+        MdbListAccount.connected()
+        ? Infinity
+        : 2000
+    );
     return all.some((item) => {
       if (!watchedItemsShareIdentity(item, { ...options, contentId })) {
         return false;
       }
+      if (options.season != null && options.episode != null)
+        return (
+          Number(item.season) === Number(options.season) &&
+          Number(item.episode) === Number(options.episode)
+        );
       return allowEpisodeEntries || (item.season == null && item.episode == null);
     });
   }
@@ -619,6 +690,7 @@ class WatchedItemsRepository {
   async markBatch(items = [], options = {}) {
     const validItems = (Array.isArray(items) ? items : []).filter((item) => item?.contentId);
     const profileId = activeProfileId();
+    const mdbScope = MdbListAccount.connected() ? MdbListAccount.scope() : null;
     const normalizedItems = validItems.map((item) => ({
       ...item,
       season: item.season == null || item.season === "" ? null : Number(item.season),
@@ -635,6 +707,22 @@ class WatchedItemsRepository {
     );
     const operation = beginManualWatched(normalizedItems, previous, profileId);
     WatchedItemsStore.upsertMany(normalizedItems, profileId);
+    if (options.skipTrackingWrite !== true) {
+      // Android: a manual mark tells the Stremio add-ons that declare "library",
+      // only for what was not watched before.
+      emitAddonWatchedEvents(
+        normalizedItems.filter(
+          (item) =>
+            !previous.some(
+              (entry) =>
+                entry.contentId === item.contentId &&
+                entry.season === (item.season ?? null) &&
+                entry.episode === (item.episode ?? null)
+            )
+        ),
+        AddonLibraryAction.WATCHED
+      );
+    }
     captureManualWatched(operation);
     invalidateTraktWatchedForItems(normalizedItems);
     const succeeded =
@@ -643,19 +731,25 @@ class WatchedItemsRepository {
         : await applyManualServerWatched(normalizedItems, true, operation);
     if (options.skipTrackingWrite === true || options.skipServerWrite === true)
       finishManualWatched(operation, normalizedItems, normalizedItems, true);
+    let providerSucceeded = true;
     if (options.skipTrackingWrite !== true && activeProfileId() === profileId) {
-      await writeWatchedItemsToProviders(
-        succeeded.filter((item) => manualWatchedCurrent(operation, item))
+      providerSucceeded = await writeWatchedItemsToProviders(
+        succeeded.filter((item) => manualWatchedCurrent(operation, item)),
+        mdbScope
       );
     }
     invalidateTraktWatchedForItems(normalizedItems);
     queueWatchedItemsCloudSync(profileId);
     const current = succeeded.filter((item) => manualWatchedCurrent(operation, item));
-    return { ok: current.length === normalizedItems.length, succeeded: current };
+    return {
+      ok: providerSucceeded && current.length === normalizedItems.length,
+      succeeded: providerSucceeded ? current : []
+    };
   }
 
   async unmark(contentId, options = null) {
     const pid = activeProfileId();
+    const mdbScope = MdbListAccount.connected() ? MdbListAccount.scope() : null;
     const removedItems = WatchedItemsStore.listForProfile(pid).filter((item) =>
       matchesWatchedTarget(item, contentId, options)
     );
@@ -675,6 +769,21 @@ class WatchedItemsRepository {
           }
         ];
     const operation = beginManualWatched(targets, removedItems, pid);
+    if (options?.skipTrackingWrite !== true && removedItems.length) {
+      // Android: unmarking a whole title sends one event for it, an episode its video id.
+      const wholeTitle = options?.season == null && options?.episode == null;
+      emitAddonWatchedEvents(
+        wholeTitle
+          ? [
+              {
+                contentId,
+                contentType: options?.contentType || removedItems[0]?.contentType || "movie"
+              }
+            ]
+          : removedItems,
+        AddonLibraryAction.UNWATCHED
+      );
+    }
     // Remove the local state first, matching Android's optimistic removal path.
     if (removedItems.length) {
       const remaining = WatchedItemsStore.listForProfile(pid).filter(
@@ -701,6 +810,23 @@ class WatchedItemsRepository {
       activeProfileId() === pid && targets.every((item) => manualWatchedCurrent(operation, item));
     if (!isCurrent()) return false;
 
+    if (mdbScope && options?.skipTrackingWrite !== true) {
+      try {
+        await MdbListTracking.writeHistory(
+          options?.season == null &&
+            options?.episode == null &&
+            ["series", "show", "tv", "anime"].includes(options?.contentType)
+            ? [{ ...options, contentId, season: null, episode: null }]
+            : targets,
+          true,
+          mdbScope
+        );
+      } catch (error) {
+        console.warn("MDBList watched history removal failed", error.code || error.message);
+        return false;
+      }
+    }
+    if (!isCurrent()) return false;
     if (isSimklConnected() && options?.skipTrackingWrite !== true) {
       const remoteMatches = removedItems.length
         ? []

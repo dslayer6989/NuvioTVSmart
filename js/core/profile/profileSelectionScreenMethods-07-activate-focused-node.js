@@ -1,5 +1,5 @@
-/* eslint-disable no-unused-vars */
 import * as internals from "./profileSelectionScreen.js";
+import { ProfileSettingsSyncService } from "./profileSettingsSyncService.js";
 
 export function createProfileSelectionScreenMethods07() {
   const {
@@ -29,6 +29,10 @@ export function createProfileSelectionScreenMethods07() {
       }
       if (action === "submit-editor") {
         await this.submitEditor();
+        return;
+      }
+      if (action === "select-copy-source") {
+        this.openProfileCopySourceDialog(null);
         return;
       }
       if (action === "select-editor-tab" && this.editorState) {
@@ -168,6 +172,9 @@ export function createProfileSelectionScreenMethods07() {
         // results into the newly selected profile's stream screen.
         PluginRuntime.cancelAll();
         await ProfileManager.setActiveProfile(profileId);
+        // The account wins at sign-in. Load its settings before Home so an
+        // edit made right after login cannot be pushed over them first.
+        await ProfileSettingsSyncService.pull(profileId).catch(() => false);
         StartupSyncService.enableProfileScopedSync();
         detailWatchedEnrichmentService.invalidateAllCache();
         await I18n.init();
@@ -202,10 +209,6 @@ export function createProfileSelectionScreenMethods07() {
       }
 
       const code = Number(event?.keyCode || 0);
-      if (this.suppressHoldMenuEnterUntilKeyUp && code === 13) {
-        event?.preventDefault?.();
-        return;
-      }
       const overlayRoot =
         this.container.querySelector("[data-overlay-root='pin']") ||
         this.container.querySelector("[data-overlay-root='delete']") ||
@@ -271,13 +274,6 @@ export function createProfileSelectionScreenMethods07() {
       await this.activateFocusedNode(current);
     },
     async onKeyUp(event) {
-      if (this.suppressHoldMenuEnterUntilKeyUp) {
-        this.suppressHoldMenuEnterUntilKeyUp = false;
-        if (Number(event?.keyCode || 0) === 13) {
-          event?.preventDefault?.();
-          return;
-        }
-      }
       if (Number(event?.keyCode || 0) !== 13 || this.pinOverlayState || this.optionsProfileId || this.deleteProfileId || this.editorState) {
         return;
       }
@@ -317,6 +313,7 @@ export function createProfileSelectionScreenMethods07() {
         this._deleteDialog.destroy();
         this._deleteDialog = null;
       }
+      this.closeCopySettingsDialogs();
       this.optionsProfileId = null;
       this.deleteProfileId = null;
     }

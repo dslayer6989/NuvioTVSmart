@@ -2,8 +2,13 @@ import { MediaServerRepository, parseServerItem } from "../mediaserver/mediaServ
 import { safeApiCall } from "../../core/network/safeApiCall.js";
 import { addonRepository } from "./addonRepository.js";
 import { MetaApi } from "../remote/api/metaApi.js";
+import { normalizeTmdbLogoUrl } from "../../core/tmdb/tmdbImageUrl.js";
+import { BoundedCache } from "../../core/util/boundedCache.js";
 
 const INSTALLED_ADDONS_WAIT_MS = 750;
+// Android keeps 32 entries per meta cache; each title is stored under its
+// requested and inferred types, so 200 keys hold a comparable working set.
+const MAX_META_CACHE_ENTRIES = 200;
 
 function normalizeDisplayText(value) {
   return String(value ?? "")
@@ -21,9 +26,28 @@ function firstNonBlank(...values) {
   return null;
 }
 
+// Android's MetaMapper reads castMembers from app_extras.cast, which is where
+// add-ons such as AIOMetadata put the people list.
+function mapAppExtrasCast(people) {
+  return (Array.isArray(people) ? people : [])
+    .map((person) => {
+      const name = String(person?.name ?? "").trim();
+      if (!name) {
+        return null;
+      }
+      return {
+        name,
+        character: String(person?.character ?? "").trim(),
+        photo: String(person?.photo ?? "").trim(),
+        tmdbId: person?.tmdbId ?? null
+      };
+    })
+    .filter(Boolean);
+}
+
 class MetaRepository {
   constructor() {
-    this.metaCache = new Map();
+    this.metaCache = new BoundedCache(MAX_META_CACHE_ENTRIES);
     this.inFlightMeta = new Map();
     this.inFlightMetaAll = new Map();
   }
@@ -250,6 +274,7 @@ class MetaRepository {
       const suffix = `:${candidateType}:${normalizedId}`;
       for (const [cacheKey, meta] of this.metaCache.entries()) {
         if (cacheKey.endsWith(suffix)) {
+          this.metaCache.get(cacheKey);
           return meta;
         }
       }
@@ -341,6 +366,7 @@ class MetaRepository {
         : meta.appExtras && typeof meta.appExtras === "object" && !Array.isArray(meta.appExtras)
           ? meta.appExtras
           : {};
+    const appExtrasCast = mapAppExtrasCast(appExtras.cast);
 
     return {
       ...meta,
@@ -349,13 +375,17 @@ class MetaRepository {
       name: normalizeDisplayText(meta.name || "Untitled"),
       poster: meta.poster || null,
       background: meta.background || null,
-      logo: meta.logo || null,
+      logo: normalizeTmdbLogoUrl(meta.logo) || null,
       description: normalizeDisplayText(meta.description || ""),
       genres: Array.isArray(meta.genres)
         ? meta.genres.map((genre) => normalizeDisplayText(genre))
         : [],
       videos: Array.isArray(meta.videos) ? meta.videos : [],
       releaseInfo: normalizeDisplayText(meta.releaseInfo || ""),
+      castMembers:
+        Array.isArray(meta.castMembers) && meta.castMembers.length
+          ? meta.castMembers
+          : appExtrasCast,
       ageRating: firstNonBlank(
         appExtras.certificationLocal,
         appExtras.certification_local,

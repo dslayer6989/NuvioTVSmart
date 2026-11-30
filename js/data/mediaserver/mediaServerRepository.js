@@ -1,5 +1,9 @@
 import { mirrorWatchTargets, findServerEpisode } from "./serverWatchedMatcher.js";
-import { serverUserState, projectServerUserState } from "./mediaServerUserState.js";
+import {
+  serverUserState,
+  projectServerUserState,
+  reassignServerItemIdentity
+} from "./mediaServerUserState.js";
 import { MediaServerStore } from "./mediaServerStore.js";
 import {
   mediaServerRequest,
@@ -13,17 +17,27 @@ import {
   serverEndpoint
 } from "./mediaBrowserClient.js";
 import { ProfileManager } from "../../core/profile/profileManager.js";
+import { Platform } from "../../platform/index.js";
+import { TizenCapabilities } from "../../platform/tizen/tizenCapabilities.js";
 import { I18n } from "../../i18n/index.js";
 const PAGE_SIZE = 100;
 const LIST_FIELDS =
   "ProviderIds,Overview,MediaSources,MediaStreams,Genres,DateCreated,UserData,Path";
 const refs = new Map();
 const genreScopes = new Map();
+const titleNames = new Map();
 globalThis.document?.addEventListener?.("nuvio:media-servers-changed", () => {
   refs.clear();
   genreScopes.clear();
+  titleNames.clear();
 });
 const key = (id) => encodeURIComponent(String(id));
+// Emby spells provider keys inconsistently ("Imdb" for movies, "IMDB" for series).
+const providerId = (ids, name) => {
+  const wanted = name.toLowerCase();
+  const match = Object.keys(ids || {}).find((entry) => entry.toLowerCase() === wanted);
+  return match ? ids[match] : undefined;
+};
 const profile = () => String(ProfileManager.getActiveProfileId() || "1");
 export const isMediaServerBase = (base) => String(base || "").startsWith("nuvio-server://");
 export const parseServerItem = (id) => {
@@ -93,14 +107,34 @@ function image(connection, item, type = "Primary", parentId = null) {
     api_key: connection.token
   });
 }
+// Like the Android app, an episode in the resume row stands for its series: the
+// card carries the series id and images, with the episode overview Android keeps.
+function resumeCardItem(item) {
+  if (String(item?.Type).toLowerCase() !== "episode") return item;
+  if (!item.SeriesId) return null;
+  return {
+    Id: item.SeriesId,
+    SeriesId: item.SeriesId,
+    Name: item.SeriesName || item.Name,
+    Type: "Series",
+    Overview: item.Overview,
+    ImageTags: {
+      ...(item.SeriesPrimaryImageTag ? { Primary: item.SeriesPrimaryImageTag } : {}),
+      ...(item.ParentLogoImageTag ? { Logo: item.ParentLogoImageTag } : {})
+    },
+    BackdropImageTags: item.ParentBackdropImageTags,
+    ParentBackdropItemId: item.ParentBackdropItemId
+  };
+}
 export function mapServerItem(connection, item) {
   if (!item?.Id || item.IsMissing) return null;
   const type = mediaType(item);
   const nativeId = serverId(connection, item.Id);
-  const external = item.ProviderIds || {};
+  const imdbId = providerId(item.ProviderIds, "Imdb");
+  const tmdbId = providerId(item.ProviderIds, "Tmdb");
   const id =
     connection.useCatalogMetadata && type !== "collection"
-      ? external.Imdb || external.imdb || (external.Tmdb ? `tmdb:${external.Tmdb}` : nativeId)
+      ? imdbId || (tmdbId ? `tmdb:${tmdbId}` : nativeId)
       : nativeId;
   refs.set(`${profile()}:${connection.id}:${id}`, { connectionId: connection.id, itemId: item.Id });
   if (refs.size > 3000) refs.delete(refs.keys().next().value);
@@ -120,8 +154,8 @@ export function mapServerItem(connection, item) {
     genres: item.Genres || [],
     releaseInfo: String(item.ProductionYear || ""),
     released: item.PremiereDate,
-    imdbId: external.Imdb || external.imdb || null,
-    tmdbId: external.Tmdb || external.tmdb || null,
+    imdbId: imdbId || null,
+    tmdbId: tmdbId || null,
     imdbRating: item.CommunityRating,
     serverItem: { connectionId: connection.id, itemId: item.Id },
     userData: item.UserData || {},
@@ -142,11 +176,29 @@ function playableSources(item) {
         (source) => String(source.Type || "").toLowerCase() !== "placeholder"
       );
 }
-export function buildServerDeviceProfile() {
+export function buildServerDeviceProfile({ allowDirectPlay = true } = {}) {
+  const nativeTv = allowDirectPlay && (Platform.isWebOS() || Platform.isTizen());
+  // Samsung TVs from Tizen 6 (2021) onward decode AV1 in the native pipeline.
+  // Older Tizen and webOS keep the previous negotiation.
+  const nativeVideoCodecs =
+    nativeTv && Platform.isTizen() && TizenCapabilities.get().tizenMajorVersion >= 6
+      ? "h264,hevc,av1"
+      : "h264,hevc";
   return {
     Name: "Nuvio Smart TV",
     MaxStreamingBitrate: 120000000,
     DirectPlayProfiles: [
+      // TV native pipelines support these formats even when HTML canPlayType underreports them.
+      ...(nativeTv
+        ? [
+            {
+              Type: "Video",
+              Container: "mkv,mp4,m4v,ts",
+              VideoCodec: nativeVideoCodecs,
+              AudioCodec: "aac,mp3,ac3,eac3"
+            }
+          ]
+        : []),
       { Type: "Video", Container: "mp4,m4v,mov", VideoCodec: "h264", AudioCodec: "aac,mp3" }
     ],
     TranscodingProfiles: [
@@ -295,6 +347,7 @@ export const MediaServerRepository = {
   changed() {
     refs.clear();
     genreScopes.clear();
+    titleNames.clear();
     globalThis.document?.dispatchEvent?.(new CustomEvent("nuvio:media-servers-changed"));
   },
   addons() {
@@ -332,7 +385,7 @@ export const MediaServerRepository = {
               id: "resume",
               type: "movie",
               apiType: "movie",
-              name: I18n.t("servers_resume_row"),
+              name: `${connection.name} · ${I18n.t("servers_resume_row")}`,
               extra: []
             },
             ...connection.libraries
@@ -371,7 +424,13 @@ export const MediaServerRepository = {
           connection,
           "resume",
           null,
-          { limit: 100, fields: LIST_FIELDS, mediaTypes: "Video" },
+          {
+            limit: 100,
+            fields: LIST_FIELDS,
+            mediaTypes: "Video",
+            imageTypeLimit: 1,
+            enableImageTypes: "Primary,Backdrop,Logo,Thumb"
+          },
           signal
         );
       } else if (catalogId.startsWith("search-")) {
@@ -460,6 +519,7 @@ export const MediaServerRepository = {
       if (profile() !== pid) return { status: "error", message: "servers_error_failed" };
       const seen = new Set();
       const items = (data?.Items || [])
+        .map((item) => (catalogId === "resume" ? resumeCardItem(item) : item))
         .map((item) => mapServerItem(connection, item))
         .filter((item) => item && !seen.has(item.id) && seen.add(item.id));
       return {
@@ -493,11 +553,21 @@ export const MediaServerRepository = {
     if (!ref) return null;
     const connection = this.connection(ref.connectionId);
     if (!connection?.enabled) return null;
-    const item = await get(connection, "item", ref.itemId, { fields: LIST_FIELDS }, signal);
+    let item = await get(connection, "item", ref.itemId, { fields: LIST_FIELDS }, signal);
     if (profile() !== pid) return null;
+    // Cards and progress saved from the resume row can still carry an episode id.
+    const fromEpisode = String(item?.Type).toLowerCase() === "episode" && Boolean(item.SeriesId);
+    const episodeItem = fromEpisode ? item : null;
+    if (fromEpisode) {
+      item = await get(connection, "item", item.SeriesId, { fields: LIST_FIELDS }, signal);
+      if (profile() !== pid) return null;
+    }
     const result = mapServerItem(connection, item);
     if (!result) return null;
-    result.id = id;
+    result.id = fromEpisode ? serverId(connection, item.Id) : id;
+    if (fromEpisode) {
+      reassignServerItemIdentity(connection.id, episodeItem.Id, result, pid);
+    }
     result.videos = [];
     let stateItems = [item];
     if (result.type === "series") {
@@ -541,36 +611,65 @@ export const MediaServerRepository = {
         const scopes = connection.libraries.filter(
           (library) => library.selected && (library.kind === type || library.kind === "mixed")
         );
-        const matches = await Promise.all(
-          scopes.map((library) =>
-            get(
-              connection,
-              "items",
-              null,
-              {
-                parentId: library.id,
-                recursive: true,
-                includeItemTypes: type === "movie" ? "Movie" : "Series",
-                anyProviderIdEquals: `${external.name}.${external.id}`,
-                fields: LIST_FIELDS,
-                limit: 100
-              },
-              signal
+        if (!scopes.length) return { status: "success", data: [] };
+        const lookup = async (query) => {
+          const matches = await Promise.all(
+            scopes.map((library) =>
+              get(
+                connection,
+                "items",
+                null,
+                {
+                  parentId: library.id,
+                  recursive: true,
+                  includeItemTypes: type === "movie" ? "Movie" : "Series",
+                  fields: LIST_FIELDS,
+                  limit: 100,
+                  ...query
+                },
+                signal
+              )
             )
-          )
-        );
-        const unique = new Map(
-          matches.flatMap((result) => result?.Items || []).map((item) => [item.Id, item])
-        );
-        const found = { Items: [...unique.values()] };
-        const exact = (found?.Items || []).filter(
-          (item) =>
-            String(
-              item.ProviderIds?.[external.name] ||
-                item.ProviderIds?.[external.name.toLowerCase()] ||
-                ""
-            ) === external.id
-        );
+          );
+          const unique = new Map(
+            matches.flatMap((result) => result?.Items || []).map((item) => [item.Id, item])
+          );
+          // A title narrows the search; only provider identity can authorize playback.
+          return [...unique.values()].filter(
+            (item) => String(providerId(item.ProviderIds, external.name) || "") === external.id
+          );
+        };
+        let exact = await lookup({ anyProviderIdEquals: `${external.name}.${external.id}` });
+        if (!exact.length && !signal?.aborted && profile() === pid) {
+          const titleKey = `${pid}:${type}:${match[1]}`;
+          let title = titleNames.get(titleKey);
+          if (!title) {
+            const { metaRepository } = await import("../repository/metaRepository.js");
+            let timer;
+            try {
+              const cached = metaRepository.getCachedMeta(type, match[1]);
+              const meta =
+                cached ||
+                (
+                  await Promise.race([
+                    metaRepository.getMetaFromAllAddons(type, match[1]).catch(() => null),
+                    new Promise((resolve) => {
+                      timer = setTimeout(() => resolve(null), 3000);
+                    })
+                  ])
+                )?.data;
+              title = String(meta?.name || "").trim();
+              if (title) {
+                if (titleNames.size >= 200) titleNames.delete(titleNames.keys().next().value);
+                titleNames.set(titleKey, title);
+              }
+            } finally {
+              clearTimeout(timer);
+            }
+          }
+          if (title && !signal?.aborted && profile() === pid)
+            exact = await lookup({ searchTerm: title });
+        }
         if (exact.length !== 1) return { status: "success", data: [] };
         let itemId = exact[0].Id;
         if (type !== "movie" && match[2] && match[3]) {
@@ -618,7 +717,7 @@ export const MediaServerRepository = {
       return { status: "error", message: error?.message || "servers_failure_unreachable" };
     }
   },
-  async resolve(stream) {
+  async resolve(stream, { allowDirectPlay = true } = {}) {
     const target = (stream.clientResolve || stream.raw?.clientResolve)?.mediaServer;
     if (!target) return { status: "unavailable" };
     const pid = profile();
@@ -628,18 +727,18 @@ export const MediaServerRepository = {
       UserId: connection.remoteUserId,
       MediaSourceId: target.mediaSourceId,
       MaxStreamingBitrate: 120000000,
-      EnableDirectPlay: true,
+      EnableDirectPlay: allowDirectPlay,
       EnableDirectStream: true,
       EnableTranscoding: true,
       AllowVideoStreamCopy: true,
       AllowAudioStreamCopy: true,
       AutoOpenLiveStream: false,
       IsPlayback: true,
-      DeviceProfile: buildServerDeviceProfile()
+      DeviceProfile: buildServerDeviceProfile({ allowDirectPlay })
     };
-    const resumeItem = await get(connection, "item", target.itemId, { fields: "UserData" }).catch(
-      () => null
-    );
+    const resumeItem = allowDirectPlay
+      ? await get(connection, "item", target.itemId, { fields: "UserData" }).catch(() => null)
+      : null;
     if (profile() !== pid) return { status: "unavailable" };
     const info = await mediaServerRequest(connection, `/Items/${key(target.itemId)}/PlaybackInfo`, {
       method: "POST",
@@ -647,7 +746,7 @@ export const MediaServerRepository = {
         userId: connection.remoteUserId,
         mediaSourceId: target.mediaSourceId,
         maxStreamingBitrate: body.MaxStreamingBitrate,
-        enableDirectPlay: true
+        enableDirectPlay: allowDirectPlay
       },
       body
     });
@@ -657,7 +756,7 @@ export const MediaServerRepository = {
       info?.MediaSources?.find((entry) => String(entry.Type).toLowerCase() !== "placeholder");
     if (!source) return { status: "unavailable" };
     let url, playMethod;
-    if (source.SupportsDirectPlay) {
+    if (source.SupportsDirectPlay && allowDirectPlay) {
       url = mediaServerUrl(connection, `/Videos/${key(target.itemId)}/stream`, {
         static: true,
         mediaSourceId: source.Id,

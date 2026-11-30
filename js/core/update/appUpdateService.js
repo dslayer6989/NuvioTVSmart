@@ -1,3 +1,5 @@
+import { withRequestTimeout } from "../network/requestTimeout.js";
+
 // Live TV releases are published by dslayer6989; NuvioMedia's packages are the plain Nuvio TV
 // app with no Live TV, so only dslayer6989's releases are ever reported.
 const LATEST_RELEASE_URL = "https://api.github.com/repos/dslayer6989/NuvioTVSmart/releases/latest";
@@ -132,48 +134,31 @@ export async function getLatestAppUpdate({
     throw new Error("Fetch is unavailable");
   }
 
-  const supportsAbort = typeof globalThis.AbortController === "function";
-  const controller = supportsAbort ? new AbortController() : null;
-  let timeoutId = null;
+  return withRequestTimeout(
+    async (signal) => {
+      const response = await fetchImpl(LATEST_RELEASE_URL, {
+        method: "GET",
+        headers: {
+          Accept: "application/vnd.github+json"
+        },
+        cache: "no-store",
+        ...(signal ? { signal } : {})
+      });
 
-  try {
-    const request = fetchImpl(LATEST_RELEASE_URL, {
-      method: "GET",
-      headers: {
-        Accept: "application/vnd.github+json"
-      },
-      cache: "no-store",
-      signal: controller?.signal
-    });
-    const response = await Promise.race([
-      request,
-      new Promise((_, reject) => {
-        timeoutId = setTimeout(
-          () => {
-            controller?.abort();
-            reject(new Error("GitHub release check timed out"));
-          },
-          Math.max(1, Number(timeoutMs) || DEFAULT_TIMEOUT_MS)
-        );
-      })
-    ]);
+      if (!response?.ok) {
+        const error = new Error(`GitHub release check failed: HTTP ${response?.status || 0}`);
+        error.status = Number(response?.status || 0);
+        throw error;
+      }
 
-    if (!response?.ok) {
-      const error = new Error(`GitHub release check failed: HTTP ${response?.status || 0}`);
-      error.status = Number(response?.status || 0);
-      throw error;
-    }
-
-    const release = parseLatestRelease(await response.json());
-    if (!release || !isRemoteAppVersionNewer(release.tag, currentVersion)) {
-      return null;
-    }
-    return release;
-  } finally {
-    if (timeoutId !== null) {
-      clearTimeout(timeoutId);
-    }
-  }
+      const release = parseLatestRelease(await response.json());
+      if (!release || !isRemoteAppVersionNewer(release.tag, currentVersion)) {
+        return null;
+      }
+      return release;
+    },
+    Math.max(1, Number(timeoutMs) || DEFAULT_TIMEOUT_MS)
+  );
 }
 
 function isRetryableUpdateCheckError(error) {

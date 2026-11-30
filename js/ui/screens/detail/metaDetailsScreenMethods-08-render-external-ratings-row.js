@@ -1,5 +1,15 @@
 /* eslint-disable no-unused-vars */
 import * as internals from "./metaDetailsScreenContext.js";
+import { MdbListSettingsStore, MDBLIST_PROVIDER_SETTINGS } from "../../../data/local/mdbListSettingsStore.js";
+
+const RATING_ICONS = {
+  trakt: "assets/icons/mdblist_trakt.svg",
+  imdb: "assets/icons/imdb_logo_2016.svg",
+  tmdb: "assets/icons/mdblist_tmdb.svg",
+  letterboxd: "assets/icons/mdblist_letterboxd.svg",
+  metacritic: "assets/icons/mdblist_metacritic.png",
+  mal: "assets/icons/mdblist_mal.svg"
+};
 
 export function createMetaDetailsScreenMethods08() {
   const {
@@ -13,7 +23,6 @@ export function createMetaDetailsScreenMethods08() {
     resolveDetailBackdropUrl,
     isSeriesDetailMeta,
     formatMdbListRating,
-    getAddonIconPath,
     escapeHtml,
     escapeAttribute,
     resolveTrailerItems,
@@ -23,15 +32,18 @@ export function createMetaDetailsScreenMethods08() {
   return {
     renderExternalRatingsRow(meta = {}) {
       const ratings = meta?.mdbListRatings || {};
-      const items = [
-        ["trakt", getAddonIconPath("trakt"), ratings.trakt],
-        ["imdb", "assets/icons/imdb_logo_2016.svg", ratings.imdb],
-        ["tmdb", "assets/icons/mdblist_tmdb.svg", ratings.tmdb],
-        ["letterboxd", "assets/icons/mdblist_letterboxd.svg", ratings.letterboxd],
-        ["tomatoes", mdbListRatingIcon("tomatoes", ratings.tomatoes, ratings), ratings.tomatoes],
-        ["audience", mdbListRatingIcon("audience", ratings.audience, ratings), ratings.audience],
-        ["metacritic", "assets/icons/mdblist_metacritic.png", ratings.metacritic]
-      ].filter(([, , value]) => value != null && String(value).trim() !== "");
+      const settings = MdbListSettingsStore.get();
+      // Android: MDBListSettings.enabledRatingOrder() drives the detail hero row.
+      const items = settings.ratingOrder
+        .filter(
+          (provider) =>
+            settings[MDBLIST_PROVIDER_SETTINGS[provider]] !== false && ratings[provider] != null && String(ratings[provider]).trim() !== ""
+        )
+        .map((provider) => [
+          provider,
+          RATING_ICONS[provider] || mdbListRatingIcon(provider, ratings[provider], ratings),
+          ratings[provider]
+        ]);
       if (!items.length) {
         return "";
       }
@@ -147,9 +159,10 @@ export function createMetaDetailsScreenMethods08() {
       const commentsMarkup = this.renderStandaloneCommentsSection();
       const companyMarkup = this.renderCompanySections(meta);
 
+      const safeBackdrop = backdrop ? escapeAttribute(backdrop.replace(/'/g, "%27")) : "";
       this.container.innerHTML = `
           <div class="series-detail-shell movie-detail-shell${detailDirectionClass}${this.getTrailerShellStateClasses()}">
-            <div class="series-detail-backdrop" data-backdrop-url="${escapeAttribute(backdrop || "")}"${backdrop ? ` style="background-image:url('${backdrop.replace(/'/g, "%27")}')"` : ""}></div>
+            <div class="series-detail-backdrop" data-backdrop-url="${escapeAttribute(backdrop || "")}"${safeBackdrop ? ` style="background-image:url('${safeBackdrop}')"` : ""}></div>
             <div class="detail-trailer-layer"></div>
             <div class="detail-trailer-loading-spinner" aria-hidden="true">${renderLoadingIndicator({ className: "player-loading-spinner-ring" })}</div>
             <div class="series-detail-vignette"></div>
@@ -159,7 +172,7 @@ export function createMetaDetailsScreenMethods08() {
               <div id="detailHeroSection">${heroMarkup}</div>
               <div id="detailInsightSectionMount">${insightMarkup}</div>
               <div id="detailCommentsSectionMount">${commentsMarkup}</div>
-              <div id="detailCompanySectionsMount">${companyMarkup}
+              <div id="detailCompanySectionsMount">${companyMarkup}</div>
             </div>
             <div id="movieStreamChooserMount"></div>
           </div>

@@ -201,12 +201,71 @@ import { isCollectionFolderItem } from "./homeScreenHelpers-04-animate-hero-logo
 import { normalizeCollectionFolderItem } from "./homeScreenHelpers-05-normalize-collection-folder-item.js";
 import { normalizeCatalogItem } from "./homeScreenHelpers-08-partition-continue-watching-rows.js";
 
+// Unchanged enrichment is not rewritten within this window, which keeps every
+// render pass from bumping cachedAt; older entries are refreshed so the 14-day
+// cache age still revalidates their metadata.
+const CW_ENRICHMENT_WRITE_DEDUPE_MS = 60 * 60 * 1000;
+
+let cwEnrichmentMemoRaw;
+let cwEnrichmentMemoRevision = -1;
+let cwEnrichmentMemoCache = null;
+
+function readRawCwEnrichmentText() {
+  try {
+    const value = globalThis.localStorage?.getItem?.(CW_ENRICHMENT_CACHE_KEY);
+    return typeof value === "string" || value === null ? value : undefined;
+  } catch (_) {
+    return undefined;
+  }
+}
+
+function getMemoizedContinueWatchingEnrichmentCache() {
+  const raw = readRawCwEnrichmentText();
+  const revision = LocalStore.revision(CW_ENRICHMENT_CACHE_KEY);
+  if (cwEnrichmentMemoCache && raw !== undefined && raw === cwEnrichmentMemoRaw && revision === cwEnrichmentMemoRevision) {
+    return cwEnrichmentMemoCache;
+  }
+  const parsed = readContinueWatchingEnrichmentCache();
+  cwEnrichmentMemoCache = parsed && typeof parsed === "object" ? parsed : {};
+  cwEnrichmentMemoRaw = raw;
+  cwEnrichmentMemoRevision = revision;
+  return cwEnrichmentMemoCache;
+}
+
+function cwEnrichmentEntryEquals(left, right) {
+  if (!left || !right || typeof left !== "object" || typeof right !== "object") {
+    return false;
+  }
+  const keys = Object.keys(right);
+  for (let i = 0; i < keys.length; i += 1) {
+    const key = keys[i];
+    if (key === "cachedAt") {
+      continue;
+    }
+    const a = left[key];
+    const b = right[key];
+    if (Array.isArray(a) || Array.isArray(b)) {
+      if (!Array.isArray(a) || !Array.isArray(b) || a.length !== b.length) {
+        return false;
+      }
+      for (let j = 0; j < a.length; j += 1) {
+        if (a[j] !== b[j]) {
+          return false;
+        }
+      }
+    } else if (a !== b) {
+      return false;
+    }
+  }
+  return true;
+}
+
 export function getCachedContinueWatchingEnrichment(item = {}) {
   const key = continueWatchingEnrichmentCacheKey(item);
   if (!key) {
     return null;
   }
-  const cached = readContinueWatchingEnrichmentCache()[key];
+  const cached = getMemoizedContinueWatchingEnrichmentCache()[key];
   if (!cached || typeof cached !== "object") {
     return null;
   }
@@ -226,7 +285,19 @@ export function applyCachedContinueWatchingEnrichment(item = {}) {
     ...cached,
     contentId: item.contentId,
     contentType: item.contentType,
-    videoId: item.videoId,
+    videoId: firstNonEmpty(item.videoId, cached.videoId),
+    // The cache is keyed by episode, so its title is the one last shown for this
+    // episode; preferring the remote progress title (Trakt, Simkl) swapped it on
+    // every launch (Android 5924f3c95).
+    episodeTitle: cached.episodeTitle ?? item.episodeTitle,
+    episodeThumbnail: item.episodeThumbnail ?? cached.episodeThumbnail,
+    thumbnail: item.thumbnail ?? cached.thumbnail,
+    episodeDescription: item.episodeDescription ?? cached.episodeDescription,
+    ...(item.episodeImdbRating != null ? { episodeImdbRating: item.episodeImdbRating } : {}),
+    imdbRating: item.imdbRating ?? cached.imdbRating,
+    genres: item.genres?.length ? item.genres : cached.genres,
+    releaseInfo: item.releaseInfo ?? cached.releaseInfo,
+    language: item.language ?? cached.language,
     season: item.season,
     episode: item.episode,
     positionMs: item.positionMs,
@@ -237,18 +308,13 @@ export function applyCachedContinueWatchingEnrichment(item = {}) {
   });
 }
 
-export function saveContinueWatchingEnrichment(item = {}) {
-  const normalized = normalizeContinueWatchingItem(item);
-  if (!normalized?.contentId || isRawContinueWatchingTitle(normalized) || !hasContinueWatchingArtwork(normalized)) {
-    return;
-  }
-  const key = continueWatchingEnrichmentCacheKey(normalized);
-  if (!key) {
-    return;
-  }
-  const cache = readContinueWatchingEnrichmentCache();
-  cache[key] = {
-    cachedAt: Date.now(),
+function continueWatchingEnrichmentCacheLimit() {
+  return getTvRuntimePerformanceProfile().isPerformanceConstrained ? 50 : 200;
+}
+
+function buildContinueWatchingEnrichmentEntry(normalized, now) {
+  return {
+    cachedAt: now,
     title: normalized.title,
     name: normalized.name,
     landscapePoster: normalized.landscapePoster,
@@ -268,15 +334,74 @@ export function saveContinueWatchingEnrichment(item = {}) {
     status: normalized.status,
     language: normalized.language,
     country: normalized.country,
+    videoId: normalized.videoId,
     episodeTitle: normalized.episodeTitle,
     episodeDescription: normalized.episodeDescription,
-    continueWatchingMetaResolved: true
+    continueWatchingMetaResolved: true,
+    serverSeriesIdentityChecked: normalized.serverSeriesIdentityChecked === true
   };
-  const enrichmentCacheLimit = getTvRuntimePerformanceProfile().isPerformanceConstrained ? 50 : 200;
-  const entries = Object.entries(cache)
-    .sort(([, left], [, right]) => Number(right?.cachedAt || 0) - Number(left?.cachedAt || 0))
-    .slice(0, enrichmentCacheLimit);
-  LocalStore.set(CW_ENRICHMENT_CACHE_KEY, Object.fromEntries(entries));
+}
+
+function stageContinueWatchingEnrichment(cache, item, now, enrichmentCacheLimit) {
+  const normalized = normalizeContinueWatchingItem(item);
+  if (!normalized?.contentId || isRawContinueWatchingTitle(normalized) || !hasContinueWatchingArtwork(normalized)) {
+    return false;
+  }
+  const key = continueWatchingEnrichmentCacheKey(normalized);
+  if (!key) {
+    return false;
+  }
+  const cacheSize = Object.keys(cache).length;
+  const prev = cache[key];
+  const nextEntry = buildContinueWatchingEnrichmentEntry(normalized, now);
+  if (
+    prev &&
+    cacheSize <= enrichmentCacheLimit &&
+    now - Number(prev.cachedAt || 0) < CW_ENRICHMENT_WRITE_DEDUPE_MS &&
+    cwEnrichmentEntryEquals(prev, nextEntry)
+  ) {
+    return false;
+  }
+  cache[key] = nextEntry;
+  return true;
+}
+
+function writeContinueWatchingEnrichmentCache(cache, enrichmentCacheLimit) {
+  let nextCache = cache;
+  if (Object.keys(cache).length > enrichmentCacheLimit) {
+    const entries = Object.entries(cache)
+      .sort(([, left], [, right]) => Number(right?.cachedAt || 0) - Number(left?.cachedAt || 0))
+      .slice(0, enrichmentCacheLimit);
+    nextCache = Object.fromEntries(entries);
+  }
+  LocalStore.set(CW_ENRICHMENT_CACHE_KEY, nextCache);
+  cwEnrichmentMemoCache = nextCache;
+  cwEnrichmentMemoRaw = readRawCwEnrichmentText();
+  cwEnrichmentMemoRevision = LocalStore.revision(CW_ENRICHMENT_CACHE_KEY);
+}
+
+export function saveContinueWatchingEnrichment(item = {}) {
+  const cache = getMemoizedContinueWatchingEnrichmentCache();
+  const enrichmentCacheLimit = continueWatchingEnrichmentCacheLimit();
+  if (!stageContinueWatchingEnrichment(cache, item, Date.now(), enrichmentCacheLimit)) {
+    return;
+  }
+  writeContinueWatchingEnrichmentCache(cache, enrichmentCacheLimit);
+}
+
+// One enrichment pass stages every item in memory and persists the map once, so
+// Smart TV localStorage serialization runs per pass instead of per item.
+export function saveContinueWatchingEnrichments(items = []) {
+  const cache = getMemoizedContinueWatchingEnrichmentCache();
+  const enrichmentCacheLimit = continueWatchingEnrichmentCacheLimit();
+  const now = Date.now();
+  let changed = false;
+  for (const item of items) {
+    changed = stageContinueWatchingEnrichment(cache, item, now, enrichmentCacheLimit) || changed;
+  }
+  if (changed) {
+    writeContinueWatchingEnrichmentCache(cache, enrichmentCacheLimit);
+  }
 }
 
 export function readContinueWatchingDisplaySnapshot(scopeKey) {

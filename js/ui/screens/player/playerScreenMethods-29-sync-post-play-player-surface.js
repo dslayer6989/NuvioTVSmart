@@ -1,4 +1,6 @@
-import { syncHtmlSubtitleClearance } from "./subtitleOverlayClearance.js";
+import { LiveDurationGrowth, isLivePlayback, nextLiveDurationGrowth } from "./livePlaybackUi.js";
+import { focusWithoutScroll } from "../../navigation/focusWithoutScroll.js";
+import { CONTROLS_HIDE_TRANSITION_MS, syncHtmlSubtitleClearance } from "./subtitleOverlayClearance.js";
 /* eslint-disable no-unused-vars */
 import * as internals from "./playerScreenContext.js";
 
@@ -7,6 +9,69 @@ export function createPlayerScreenMethods29() {
     internals;
 
   return {
+    setPostPlaySubtitleOutputHidden(hidden) {
+      const next = Boolean(hidden);
+      if (next === this.postPlaySubtitleOutputHidden) {
+        return;
+      }
+      this.postPlaySubtitleOutputHidden = next;
+      // Android hides the subtitle renderers while the post-play window owns
+      // the player. Mute only the output so the selected track survives.
+      // HTML text tracks are muted too: hidden keeps the track alive without
+      // painting it, so an HLS/MP4 source cannot leak cues into the mini.
+      const textTracks = this.getVideoTextTrackList?.();
+      const tracks = textTracks ? Array.from(textTracks).filter(Boolean) : [];
+      if (next) {
+        this.postPlayHiddenTextTrackIndexes = tracks
+          .map((track, index) => (track.mode === "showing" ? index : -1))
+          .filter((index) => index >= 0);
+        this.postPlayHiddenTextTrackIndexes.forEach((index) => {
+          try {
+            tracks[index].mode = "hidden";
+          } catch (_) {
+            // Best effort on older engines.
+          }
+        });
+      } else {
+        (this.postPlayHiddenTextTrackIndexes || []).forEach((index) => {
+          try {
+            const track = tracks[index];
+            if (track && track.mode !== "disabled") {
+              track.mode = "showing";
+            }
+          } catch (_) {
+            // Best effort on older engines.
+          }
+        });
+        this.postPlayHiddenTextTrackIndexes = [];
+      }
+      if (Environment.isTizen() && PlayerController.isUsingAvPlay?.()) {
+        if (PlayerController.avplaySeekInFlight) {
+          // Samsung rejects other AVPlay calls until seekTo() reports back.
+          // Clear the memo so the next overlay sync retries the mute.
+          this.postPlaySubtitleOutputHidden = undefined;
+          return;
+        }
+        try {
+          PlayerController.getAvPlay?.()?.setSilentSubtitle?.(next ? true : PlayerController.avplaySubtitleRenderMode === "html");
+        } catch (_) {
+          // Best effort on older AVPlay builds.
+        }
+        return;
+      }
+      if (Environment.isWebOS() && PlayerController.isUsingNativePlayback?.()) {
+        const mediaId = PlayerController.syncNativeMediaId?.();
+        if (!mediaId) {
+          return;
+        }
+        PlayerController.requestWebOsMediaCommand?.("setSubtitleEnable", {
+          mediaId,
+          enable: !next
+        }).catch(() => {
+          // Ignore Luna subtitle output failures.
+        });
+      }
+    },
     syncPostPlayPlayerSurface(state = this.getPostPlayState()) {
       const usingAvPlay = Boolean(Environment.isTizen() && PlayerController.isUsingAvPlay?.());
       const video = PlayerController.video;
@@ -20,12 +85,32 @@ export function createPlayerScreenMethods29() {
       const hidden = Boolean(state.isVisible && (state.isTrailerPlaying || state.hasAutoPlayedTrailer));
       const mode = hidden ? "hidden" : state.isVisible ? "mini" : "normal";
       const key = `${mode}:${usingAvPlay}:${viewportWidth}x${viewportHeight}:${document.documentElement?.dir || "ltr"}`;
+      const targetRect = { ...fullRect };
+      if (mode === "mini") {
+        targetRect.width = Math.round(viewportWidth * 0.32);
+        targetRect.height = Math.round(targetRect.width * (9 / 16));
+        targetRect.x = document.documentElement?.dir === "rtl" ? 32 : viewportWidth - targetRect.width - 32;
+        targetRect.y = 32;
+      }
 
       // The background is re-created when recommendations/focus change. Reapply
       // its opening even when the playback surface is already in the right mode.
+      // While entering the mini window the opening must sit on the final rect:
+      // following the still-fullscreen video plane would expose the ending
+      // movie across the recommendation backdrop for the whole tween.
+      let lastBackgroundNode = null;
+      let lastPlayerWindowNode = null;
+      let lastBackgroundKey = "";
       const syncBackground = (rect) => {
         const background = this.uiRefs?.postPlay?.querySelector(".player-post-play-background");
         const playerWindow = this.uiRefs?.postPlay?.querySelector(".player-post-play-player-window");
+        const bgKey = `${mode}:${rect.x},${rect.y},${rect.width}x${rect.height}`;
+        if (background === lastBackgroundNode && playerWindow === lastPlayerWindowNode && bgKey === lastBackgroundKey) {
+          return;
+        }
+        lastBackgroundNode = background;
+        lastPlayerWindowNode = playerWindow;
+        lastBackgroundKey = bgKey;
         if (playerWindow?.style) {
           Object.assign(playerWindow.style, {
             left: `${rect.x}px`,
@@ -44,8 +129,9 @@ export function createPlayerScreenMethods29() {
         background.style.maskPosition = position;
         background.classList.toggle("has-player-window", mode !== "hidden");
       };
-      if (mode !== "hidden" && this.postPlayPlayerSurfaceRect) {
-        syncBackground(this.postPlayPlayerSurfaceRect);
+      const initialMaskRect = mode === "mini" ? targetRect : this.postPlayPlayerSurfaceRect;
+      if (mode !== "hidden" && initialMaskRect) {
+        syncBackground(initialMaskRect);
       } else {
         background?.classList.remove("has-player-window");
       }
@@ -65,15 +151,11 @@ export function createPlayerScreenMethods29() {
         return;
       }
 
-      const targetRect = { ...fullRect };
-      if (mode === "mini") {
-        targetRect.width = Math.round(viewportWidth * 0.32);
-        targetRect.height = Math.round(targetRect.width * (9 / 16));
-        targetRect.x = document.documentElement?.dir === "rtl" ? 32 : viewportWidth - targetRect.width - 32;
-        targetRect.y = 32;
-      }
       const currentRect = this.postPlayPlayerSurfaceRect || fullRect;
       const nativeViewport = PlayerController.getAvPlayViewportSize?.() || { width: 1920, height: 1080 };
+      // Android resizes the player surface and keeps the selected aspect mode
+      // inside it; the mini window must not force a stretched picture.
+      const avPlayDisplayMethod = this.aspectDisplayMethod || "PLAYER_DISPLAY_MODE_LETTER_BOX";
       const applyRect = (rect) => {
         this.postPlayPlayerSurfaceRect = { ...rect };
         if (usingAvPlay) {
@@ -85,9 +167,13 @@ export function createPlayerScreenMethods29() {
               width: (rect.width * nativeViewport.width) / viewportWidth,
               height: (rect.height * nativeViewport.height) / viewportHeight
             },
-            "PLAYER_DISPLAY_MODE_FULL_SCREEN"
+            avPlayDisplayMethod,
+            { honorRect: true }
           );
         } else if (video?.style) {
+          // Keep the native video plane rectangular: a border-radius on the
+          // video forces webOS through GPU compositing and stutters the mini
+          // window. The rounded border lives on .player-post-play-player-window.
           Object.assign(video.style, {
             position: "fixed",
             left: `${rect.x}px`,
@@ -100,12 +186,13 @@ export function createPlayerScreenMethods29() {
             maxHeight: "none",
             objectFit: "cover",
             transform: "none",
-            borderRadius: mode === "mini" ? "12px" : "0px"
+            borderRadius: "0px"
           });
         }
-        // Keep the native object, HTML player, transparent opening, and focus
-        // target in the same CSS rectangle throughout Android's 420ms tween.
-        syncBackground(rect);
+        // On the way in, keep the opening on the final mini rect so the
+        // recommendation backdrop stays visible while the video shrinks.
+        // On the way back, keep it on the live video rect.
+        syncBackground(mode === "mini" ? targetRect : rect);
       };
       const finish = () => {
         this.postPlayPlayerSurfaceAnimationFrame = null;
@@ -188,7 +275,12 @@ export function createPlayerScreenMethods29() {
     setControlsVisible(visible, { focus = false } = {}) {
       const wasControlsVisible = this.controlsVisible;
       this.controlsVisible = Boolean(visible);
-      this.syncPlayerStreamSource?.();
+      if (this.controlsVisible) {
+        this.controlsHideUntil = 0;
+      } else if (wasControlsVisible) {
+        // Keep subtitle clearance until the 200ms fade finishes.
+        this.controlsHideUntil = Date.now() + CONTROLS_HIDE_TRANSITION_MS;
+      }
       if (this.isExternalFrameMode()) {
         return;
       }
@@ -241,15 +333,7 @@ export function createPlayerScreenMethods29() {
       if (!root || typeof root.focus !== "function") {
         return;
       }
-      try {
-        root.focus({ preventScroll: true });
-      } catch (_) {
-        try {
-          root.focus();
-        } catch (_) {
-          // Best effort on older TV engines.
-        }
-      }
+      focusWithoutScroll(root);
     },
     focusFirstControl() {
       this.stickyProgressFocus = false;
@@ -303,10 +387,11 @@ export function createPlayerScreenMethods29() {
       setTimeout(run, 0);
     },
     isStartupLoadingVisible() {
-      return Boolean(this.loadingVisible && !this.hasPresentedPlaybackFrame);
+      // Android also shows the loading overlay while an episode picked in the panel finds its source.
+      return Boolean((this.loadingVisible && !this.hasPresentedPlaybackFrame) || this.episodeAutoPlaySearching);
     },
     isBufferingSpinnerVisible() {
-      if (Environment.isWebOS() && PlayerController.isWebOsDtsAudioBuffering?.()) {
+      if ((Environment.isWebOS() && PlayerController.isWebOsDtsAudioBuffering?.()) || PlayerController.isTizenDtsAudioBuffering?.()) {
         return !this.isStartupLoadingVisible() && !this.isExternalFrameMode() && !this.isStartupErrorVisible();
       }
       if (this.seekLoading) {
@@ -333,8 +418,28 @@ export function createPlayerScreenMethods29() {
       const stalledForMs = Date.now() - Number(this.lastPlaybackProgressAt || 0);
       return stalledForMs >= BUFFERING_SPINNER_STALL_MS;
     },
+    isLivePlayback() {
+      const mediaKey = this.activePlaybackUrl || PlayerController.video?.currentSrc || "";
+      const durationMs = Number(this.getPlaybackDurationSeconds?.() || 0) * 1000;
+      this.liveDurationGrowth = nextLiveDurationGrowth(
+        this.liveDurationGrowth,
+        mediaKey,
+        durationMs,
+        Boolean(this.hasPresentedPlaybackFrame)
+      );
+      const live = isLivePlayback(this, PlayerController) || this.liveDurationGrowth.grew;
+      PlayerController.currentPlaybackIsLive = live;
+      return live;
+    },
+    resetLivePlaybackState() {
+      this.livePlaybackLatched = false;
+      this.liveDurationGrowth = new LiveDurationGrowth();
+      // Keep the controller flag until the next tick: playStreamByUrl() runs
+      // before the outgoing stream's final flush, which must still see whether
+      // that stream was live.
+    },
     isSeekBarAvailable() {
-      return !this.loadingVisible || this.hasPresentedPlaybackFrame || this.seekLoading;
+      return !this.isLivePlayback() && (!this.loadingVisible || this.hasPresentedPlaybackFrame || this.seekLoading);
     },
     isSeekOverlaySuppressingControls() {
       return Date.now() < Number(this.seekOverlaySuppressControlsUntil || 0);

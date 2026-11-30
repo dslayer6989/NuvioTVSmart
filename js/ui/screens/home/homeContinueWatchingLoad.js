@@ -1,4 +1,6 @@
 import * as internals from "./homeScreenContext.js";
+import { stabilizeImmediateContinueWatchingItems } from "./continueWatchingStability.js";
+import { selectContinueWatchingDisplayItems } from "./homeScreenHelpers-09-normalize-continue-watching-item.js";
 
 export function startHomeContinueWatchingLoad(context) {
   const {
@@ -13,9 +15,10 @@ export function startHomeContinueWatchingLoad(context) {
     shouldProtectContinueWatchingDisplay,
     CW_MAX_VISIBLE_ITEMS,
     buildVisibleContinueWatchingItems,
-    buildCompleteContinueWatchingDisplay,
     buildContinueWatchingSignature,
-    buildHeroIdentity
+    buildHeroIdentity,
+    sortContinueWatchingItemsForDisplay,
+    ContinueWatchingPreferences
   } = internals;
   const {
     token,
@@ -152,9 +155,24 @@ export function startHomeContinueWatchingLoad(context) {
         // Publish the raw in-progress state immediately. Metadata and Next Up are enriched
         // asynchronously below, matching Android's initial render and avoiding a CW skeleton
         // when the local progress already contains a title or artwork.
-        this.continueWatchingDisplay = buildVisibleContinueWatchingItems(this.continueWatching, {
-          requireArtwork: false
-        });
+        // Android keeps series fields and the cards awaiting their next-up from the row on
+        // screen, so titles do not flip to the raw progress ones and series do not drop out.
+        this.continueWatchingDisplay = buildVisibleContinueWatchingItems(
+          sortContinueWatchingItemsForDisplay(
+            stabilizeImmediateContinueWatchingItems({
+              rawItems: this.continueWatching,
+              shownItems: this.continueWatchingDisplay,
+              seededContentIds: new Set(
+                (this.nextUpProgressCandidates || []).map((entry) => String(entry?.contentId || "").trim()).filter(Boolean)
+              ),
+              dismissedKeys: new Set(ContinueWatchingPreferences.getDismissedNextUpKeys())
+            }),
+            this.layoutPrefs?.continueWatchingSortMode
+          ).slice(0, CW_MAX_VISIBLE_ITEMS),
+          {
+            requireArtwork: false
+          }
+        );
         this.continueWatchingLoading = Boolean(shouldShowLoading && !this.continueWatchingDisplay.length);
         if (this.continueWatchingDisplay.length) {
           this.persistContinueWatchingSnapshot();
@@ -231,24 +249,13 @@ export function startHomeContinueWatchingLoad(context) {
         const enriched = await this.enrichContinueWatching(this.continueWatching, {
           allProgress: this.allProgress,
           watchedItems: this.watchedItems,
-          nextUpProgressCandidates: this.nextUpProgressCandidates
+          nextUpProgressCandidates: this.nextUpProgressCandidates,
+          shouldContinue: isCurrentHomeContinueWatchingLoad
         });
         if (!isCurrentHomeContinueWatchingLoad()) {
           return;
         }
-        const nextDisplayStrict = buildVisibleContinueWatchingItems(enriched, {
-          requireArtwork: true
-        });
-        const nextDisplayFallback = buildCompleteContinueWatchingDisplay(enriched);
-        const nextDisplayLoose = buildVisibleContinueWatchingItems(enriched, {
-          requireArtwork: false
-        });
-        const nextDisplay =
-          nextDisplayStrict.length === nextDisplayFallback.length
-            ? nextDisplayStrict
-            : nextDisplayLoose.length >= nextDisplayFallback.length
-              ? nextDisplayLoose
-              : nextDisplayFallback;
+        const nextDisplay = selectContinueWatchingDisplayItems(enriched);
         if (
           shouldProtectContinueWatchingDisplay({
             existingCount: hasExistingContinueWatchingDisplay ? this.continueWatchingDisplay.length : 0,
@@ -260,6 +267,7 @@ export function startHomeContinueWatchingLoad(context) {
           return;
         }
         this.continueWatchingDisplay = nextDisplay;
+        this.scheduleContinueWatchingReleaseRefresh?.();
         this.continueWatchingInitialResolved = true;
         if (this.hasLoadedOnce) {
           this.releaseInitialHomeLoading();

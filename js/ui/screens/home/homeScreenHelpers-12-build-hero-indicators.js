@@ -174,7 +174,12 @@ import { getContinueWatchingRenderItems, shouldAppendContinueWatchingItems } fro
 
 import { shouldProtectContinueWatchingDisplay } from "./continueWatchingLoadPolicy.js";
 
-import { buildHeroBackdropSources, buildImageFallbackErrorHandler, encodeHeroBackdropFallbacks } from "./homeImageHelpers.js";
+import {
+  buildHeroBackdropSources,
+  buildHeroLogoErrorHandler,
+  buildImageFallbackErrorHandler,
+  encodeHeroBackdropFallbacks
+} from "./homeImageHelpers.js";
 
 import {
   escapeAttribute,
@@ -215,6 +220,7 @@ export function buildHeroIndicators(items = [], activeItem) {
 
 export function renderHeroMarkup(layoutMode, heroItem, heroCandidates) {
   const display = buildHeroDisplayModel(heroItem, layoutMode);
+  const hasTitleText = Boolean(String(display.title || "").trim());
   const isInteractive = layoutMode !== "modern";
   return `
     <section class="home-hero home-hero-${escapeAttribute(layoutMode)}">
@@ -234,8 +240,8 @@ export function renderHeroMarkup(layoutMode, heroItem, heroCandidates) {
         </div>
         <div class="home-hero-copy">
           <div class="home-hero-brand">
-            ${display.logo ? `<img class="home-hero-logo" src="${escapeAttribute(display.logo)}" alt="${escapeAttribute(display.title)}" decoding="async" fetchpriority="high" />` : ""}
-            <h1 class="home-hero-title-text${display.logo ? " is-hidden" : ""}">${escapeHtml(display.title)}</h1>
+            ${display.logo ? `<img class="home-hero-logo" src="${escapeAttribute(display.logo)}" alt="${escapeAttribute(display.title)}" decoding="async" fetchpriority="high" onerror="${buildHeroLogoErrorHandler()}" />` : ""}
+            <h1 class="home-hero-title-text${display.logo || !hasTitleText ? " is-hidden" : ""}">${escapeHtml(display.title)}</h1>
           </div>
           <div class="home-hero-meta-primary${display.metaPrimary.length ? "" : " is-empty"}">${renderMetaTokens(display.metaPrimary)}</div>
           <div class="home-hero-chip-row${display.chips.length ? "" : " is-empty"}">${display.chips.map((chip) => `<span class="home-hero-chip">${escapeHtml(chip)}</span>`).join("")}</div>
@@ -273,15 +279,14 @@ export function renderRowHeader(title, subtitle = "") {
 }
 
 export function resolveContinueWatchingBlurNextUp(layoutPrefs) {
-  if (Platform.isTizen()) {
-    return false;
-  }
   return Boolean(layoutPrefs?.blurContinueWatchingNextUp);
 }
 
 export function renderContinueWatchingCard(item, index, options = {}) {
   const originalItem = normalizeContinueWatchingItem(item);
-  const normalized = customPosterForItem(originalItem, "continue_watching");
+  // Row renderers pass the preferences they already read; a lone card still
+  // falls back to a fresh read so direct callers keep their behaviour.
+  const normalized = customPosterForItem(originalItem, "continue_watching", "poster", options?.posterSettings || LayoutPreferences.get());
   const subtitle = normalized.episodeTitle || "";
   const isNextUp = Boolean(normalized?.isNextUp);
   const hasAired = normalized?.hasAired !== false;
@@ -329,7 +334,9 @@ export function renderContinueWatchingCard(item, index, options = {}) {
   const uniqueCardImageSources = uniqueNonEmptyValues(cardImageSources.map((source) => normalizeCardImageUrl(source)));
   const cardImage = uniqueCardImageSources[0] || "";
   const fallbackQueue = encodeHeroBackdropFallbacks(uniqueCardImageSources.slice(1));
-  const deferContinueImage = getTvRuntimePerformanceProfile().isPerformanceConstrained;
+  // Like posters, Continue Watching art has to reach the lazy hydration pass,
+  // which is the only path that can hand it to the rescaler on modern TVs.
+  const deferContinueImage = getTvRuntimePerformanceProfile().isTvRuntime;
   const continueImageAttrs = cardImage ? buildLazyImageAttributes(cardImage, { defer: deferContinueImage }) : "";
   return `
     <article class="home-content-card home-continue-card${blurNextUp ? " home-continue-card-blur-next-up" : ""} focusable"
@@ -399,13 +406,16 @@ export function renderContinueWatchingSection(items = [], options = {}) {
   const loadingCount = Math.max(1, Math.min(10, Number(options?.loadingCount || items.length || 3)));
   const itemLimit = Math.max(1, Number(options?.itemLimit || items.length || 1));
   const cardStyle = ["card", "wide", "poster"].includes(String(options?.cardStyle || "card")) ? String(options.cardStyle) : "card";
+  const renderedItems = getContinueWatchingRenderItems(items, itemLimit);
+  // One preference read for the whole section instead of one per card.
+  const posterSettings = options?.posterSettings || (renderedItems.length ? LayoutPreferences.get() : null);
   const cardOptions = {
     useEpisodeThumbnails: options?.useEpisodeThumbnails,
     blurNextUp: options?.blurNextUp,
     cardStyle,
-    rowKey
+    rowKey,
+    posterSettings
   };
-  const renderedItems = getContinueWatchingRenderItems(items, itemLimit);
   return `
     <section class="home-row home-row-continue home-row-continue-${cardStyle}"${rowKey ? ` data-row-key="${escapeAttribute(rowKey)}"` : ""}>
       <div class="home-row-head">

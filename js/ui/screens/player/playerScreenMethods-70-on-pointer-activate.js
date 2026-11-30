@@ -68,6 +68,20 @@ export function createPlayerScreenMethods70() {
         return true;
       }
 
+      const chaptersNode = target.closest?.("[data-chapters-action], [data-chapters-index]");
+      if (chaptersNode && this.chaptersPanelVisible) {
+        if (String(chaptersNode.dataset.chaptersAction || "") === "close") {
+          this.closeChaptersPanel();
+          return true;
+        }
+        const chapterIndex = Number(chaptersNode.dataset.chaptersIndex);
+        if (Number.isFinite(chapterIndex)) {
+          this.chaptersFocusIndex = chapterIndex;
+          this.activateChaptersFocus();
+        }
+        return true;
+      }
+
       const subtitleStep = target.closest?.("[data-subtitle-style-action]");
       if (subtitleStep && this.subtitleDialogVisible) {
         const styleItems = this.getSubtitleStyleControls();
@@ -181,6 +195,7 @@ export function createPlayerScreenMethods70() {
         (!this.controlsVisible && this.isNextEpisodeCardVisible()) ||
         this.partyPanelVisible ||
         this.sourcesPanelVisible ||
+        this.chaptersPanelVisible ||
         this.subtitleTimingDialogVisible ||
         this.subtitleDelayOverlayVisible ||
         this.subtitleDialogVisible ||
@@ -193,12 +208,23 @@ export function createPlayerScreenMethods70() {
       );
     },
     consumeBackRequest() {
+      // Back is routed here by the focus engine, never to onKeyDown.
+      if (this.streamInfoVisible) {
+        this.closeStreamInfo();
+        return true;
+      }
+      // Live TV: Back closes the channel list before leaving the player.
       if (this.liveTvConsumeBack()) {
         return true;
       }
+      if (this.chaptersPanelVisible) {
+        this.closeChaptersPanel();
+        return true;
+      }
       if (this.isStartupErrorVisible()) {
-        if (this.navigateBackToStreamScreen()) {
-          return true;
+        const backResult = this.navigateBackToStreamScreen();
+        if (backResult) {
+          return backResult;
         }
         Router.back();
         return true;

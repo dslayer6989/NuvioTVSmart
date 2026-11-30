@@ -47,6 +47,7 @@
   overflow-x: hidden;
   scrollbar-width: none;
   scroll-padding-top: 0;
+  will-change: scroll-position;
   transition: opacity 480ms ease;
 }
 
@@ -80,22 +81,23 @@
   min-height: 100%;
   display: flex;
   flex-direction: column;
-  gap: 24px;
+  gap: 48px;
   padding: 0 0 var(--modern-rows-viewport-padding-bottom);
 }
 
 .home-screen-shell.home-layout-modern.home-modern-landscape-posters .home-modern-rows-scroll {
-  gap: 24px;
+  gap: 48px;
 }
 
 .home-screen-shell.home-layout-modern .home-modern-catalogs {
   display: flex;
   flex-direction: column;
-  gap: 24px;
+  /* Android spacing.xl = 24dp = 48px between rows. */
+  gap: 48px;
 }
 
 .home-screen-shell.home-layout-modern.home-modern-landscape-posters .home-modern-catalogs {
-  gap: 24px;
+  gap: 48px;
 }
 
 .home-screen-shell.home-layout-modern .home-row {
@@ -117,7 +119,8 @@
 }
 
 .home-screen-shell.home-layout-modern .home-row-head {
-  margin-bottom: 14px;
+  /* Android rowTitleBottom = 14dp = 28px. */
+  margin-bottom: 28px;
 }
 
 .home-screen-shell.home-layout-modern .home-row-title {
@@ -130,9 +133,19 @@
   --home-track-gap: 24px;
   margin-left: calc(var(--modern-track-peek-extension) * -1);
   padding-left: calc(var(--home-content-start) + var(--modern-track-peek-extension));
-  padding-right: 52px;
+  /* ATV row contentPadding 52dp -> 104px */
+  padding-right: 104px;
   padding-bottom: 0;
   align-items: flex-end;
+}
+
+/* Keep unparked modern rows promoted so horizontal D-pad scrolling does not
+   re-rasterize the track on Frame 2; legacy/constrained runtimes opt out. */
+body:not(.legacy-webos):not(.webos-unpromoted-home-tracks):not(.performance-constrained)
+  .home-screen-shell.home-layout-modern
+  .home-row:not(.home-row-parked)
+  .home-track {
+  will-change: scroll-position;
 }
 
 .home-screen-shell.home-layout-modern.home-modern-landscape-posters .home-modern-row .home-track {
@@ -275,6 +288,7 @@
   inset: 0;
   width: 100%;
   height: 100%;
+  border-radius: inherit;
   opacity: 0;
   pointer-events: none;
   transition: opacity 200ms ease;
@@ -282,6 +296,9 @@
 
 .home-screen-shell .home-collection-card.is-focus-gif-active .home-poster-focus-gif {
   opacity: 1;
+  /* Keep the active animated focus GIF on its own compositor layer (matches
+     Android Modifier.graphicsLayer) so 30fps frames do not re-rasterize the row. */
+  transform: translateZ(0);
 }
 
 .home-screen-shell .home-collection-emoji {
@@ -397,6 +414,16 @@
 .home-screen-shell.home-layout-modern .home-poster-card.is-expanded .home-poster-expanded-gradient,
 .home-screen-shell.home-layout-modern .home-poster-card.is-expanded .home-poster-expanded-brand {
   display: block;
+}
+
+/* Supplied landscape artwork already contains its branding; trailers still need ours. */
+.home-screen-shell.home-layout-modern
+  .home-poster-card.has-landscape-artwork:not(.is-trailer-active)
+  .home-poster-expanded-gradient,
+.home-screen-shell.home-layout-modern
+  .home-poster-card.has-landscape-artwork:not(.is-trailer-active)
+  .home-poster-expanded-brand {
+  display: none;
 }
 
 .home-screen-shell.home-layout-modern .home-poster-card.is-expanded .home-poster-copy {

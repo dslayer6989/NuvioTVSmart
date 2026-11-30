@@ -290,8 +290,7 @@ export function createMetaDetailsScreenMethods26() {
       }
 
       if (action === "openComment") {
-        this.selectedCommentIndex = Number(current.dataset.commentIndex || 0);
-        current.classList.toggle("is-expanded");
+        this.openCommentOverlay(Number(current.dataset.commentIndex || 0));
         return;
       }
 
@@ -353,6 +352,11 @@ export function createMetaDetailsScreenMethods26() {
 
       if (action === "openTmdbEntity") {
         this.openTmdbEntityFromNode(current);
+        return;
+      }
+
+      if (action === "rateTitle") {
+        this.openTitleRatingDialog();
         return;
       }
 

@@ -40,6 +40,9 @@ function avatarImageUrl(storagePath = "") {
   if (!normalizedPath) {
     return null;
   }
+  if (/^https?:\/\//.test(normalizedPath)) {
+    return normalizedPath;
+  }
   const configuration = ServerConfigurationStore.getActive();
   const configuredBaseUrl = String(configuration.avatarPublicBaseUrl || "")
     .trim()
@@ -80,6 +83,10 @@ function mapMemberAvatar(row = {}) {
   };
 }
 
+function memberAvatarAssetKey(avatar = {}) {
+  return `${avatar.id}:v${avatar.assetVersion}`;
+}
+
 function storedCatalog() {
   return MemberCatalogStorage.loadAvatarCatalog();
 }
@@ -108,6 +115,13 @@ function hasStoredMemberCatalog() {
   return stored?.memberLoaded === true && Array.isArray(stored.memberItems);
 }
 
+function memberAvatarFallback(avatar, generation) {
+  if (generation !== memberCacheGeneration) {
+    return null;
+  }
+  return { ...avatar, imageUrl: avatarImageUrl(avatar.storagePath) };
+}
+
 async function loadMemberAvatarAsset(avatar, generation = memberCacheGeneration) {
   if (!avatar?.id || !avatar.storagePath || avatar.imageUrl) {
     return avatar;
@@ -134,7 +148,7 @@ async function loadMemberAvatarAsset(avatar, generation = memberCacheGeneration)
     }
     const imageUrl = await createStorageAssetUrl(blob);
     if (!imageUrl) {
-      return null;
+      return memberAvatarFallback(avatar, generation);
     }
     if (generation !== memberCacheGeneration) {
       revokeStorageAssetUrl(imageUrl);
@@ -144,8 +158,22 @@ async function loadMemberAvatarAsset(avatar, generation = memberCacheGeneration)
     return { ...avatar, imageUrl };
   } catch (error) {
     console.warn(`Unable to load supporter avatar ${avatar.id}`, error);
-    return null;
+    return memberAvatarFallback(avatar, generation);
   }
+}
+
+async function loadMemberAvatarAssets(entries, generation) {
+  const loaded = new Array(entries.length);
+  let nextIndex = 0;
+  await Promise.all(
+    Array.from({ length: Math.min(6, entries.length) }, async () => {
+      while (nextIndex < entries.length && generation === memberCacheGeneration) {
+        const index = nextIndex++;
+        loaded[index] = await loadMemberAvatarAsset(entries[index], generation);
+      }
+    })
+  );
+  return loaded.filter(Boolean);
 }
 
 async function hydrateStoredMemberCatalog() {
@@ -166,11 +194,9 @@ async function hydrateStoredMemberCatalog() {
     const entries = stored.memberItems
       .map((row) => mapMemberAvatar(row))
       .filter((avatar) => avatar.id && avatar.storagePath);
-    const loaded = await Promise.all(
-      entries.map((avatar) => loadMemberAvatarAsset(avatar, generation))
-    );
+    const loaded = await loadMemberAvatarAssets(entries, generation);
     if (generation === memberCacheGeneration) {
-      cachedMemberCatalog = loaded.filter(Boolean);
+      cachedMemberCatalog = loaded;
     }
   })().finally(() => {
     if (memberCatalogHydrationPromise === requestPromise) {
@@ -221,9 +247,13 @@ function refreshStandardCatalogInBackground() {
   ) {
     return;
   }
+  const generation = catalogGeneration;
   let requestPromise;
-  requestPromise = fetchStandardAvatarCatalog(catalogGeneration)
+  requestPromise = fetchStandardAvatarCatalog(generation)
     .catch((error) => {
+      if (generation === catalogGeneration) {
+        lastStandardRefreshAtMs = Date.now();
+      }
       console.warn("Unable to refresh avatar catalog", error);
       return cachedStandardCatalog || [];
     })
@@ -237,28 +267,49 @@ function refreshStandardCatalogInBackground() {
 
 async function fetchMemberAvatarCatalog() {
   const generation = memberCacheGeneration;
+  const hadCachedCatalog = Array.isArray(cachedMemberCatalog);
   try {
     const response = await SupabaseApi.rpc("get_member_profile_avatar_catalog", {}, true);
     if (generation !== memberCacheGeneration) {
       return [];
     }
+    // Android keeps the cached file per id/asset version, so a refresh must not
+    // recreate blob URLs for avatars that did not change.
+    const previousBlobUrls = new Map();
+    (Array.isArray(cachedMemberCatalog) ? cachedMemberCatalog : []).forEach((avatar) => {
+      if (memberObjectUrls.has(avatar?.imageUrl)) {
+        previousBlobUrls.set(memberAvatarAssetKey(avatar), avatar.imageUrl);
+      }
+    });
     const entries = (Array.isArray(response) ? response : [])
       .map((row) => mapMemberAvatar(row))
-      .filter((avatar) => avatar.id && avatar.storagePath);
-    const loaded = await Promise.all(
-      entries.map((avatar) => loadMemberAvatarAsset(avatar, generation))
-    );
+      .filter((avatar) => avatar.id && avatar.storagePath)
+      .map((avatar) => {
+        const existingUrl = previousBlobUrls.get(memberAvatarAssetKey(avatar));
+        return existingUrl ? { ...avatar, imageUrl: existingUrl } : avatar;
+      });
+    const loaded = await loadMemberAvatarAssets(entries, generation);
     if (generation !== memberCacheGeneration) {
       return [];
     }
+    const activeUrls = new Set(loaded.map((avatar) => avatar?.imageUrl).filter(Boolean));
+    previousBlobUrls.forEach((url) => {
+      if (!activeUrls.has(url)) {
+        memberObjectUrls.delete(url);
+        revokeStorageAssetUrl(url);
+      }
+    });
     saveStoredCatalog({ memberItems: response, memberLoaded: true });
-    cachedMemberCatalog = loaded.filter(Boolean);
+    cachedMemberCatalog = loaded;
     lastMemberRefreshAtMs = Date.now();
     memberCatalogHydrated = true;
     return cachedMemberCatalog;
   } catch (error) {
     if (generation !== memberCacheGeneration) {
       return [];
+    }
+    if (hadCachedCatalog) {
+      lastMemberRefreshAtMs = Date.now();
     }
     console.warn("Unable to load supporter avatar catalog", error);
     if (!Array.isArray(cachedMemberCatalog)) {

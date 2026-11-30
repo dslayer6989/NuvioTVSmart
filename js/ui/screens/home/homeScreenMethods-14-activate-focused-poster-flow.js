@@ -1,8 +1,9 @@
 import { registerHomeDomNodes } from "./homeDomUpdate.js";
 import * as internals from "./homeScreenContext.js";
+import { getTrailerMountGraceMs } from "../../../platform/tvPerformancePolicy.js";
 
 export function createHomeScreenMethods14() {
-  const { applyTrailerAudioPreferences } = internals;
+  const { applyTrailerAudioPreferences, getTvRuntimePerformanceProfile, MODERN_HOME_CONSTANTS } = internals;
 
   return {
     async activateFocusedPosterFlow(node, flowToken = Number(this.focusedPosterFlowToken || 0)) {
@@ -38,6 +39,21 @@ export function createHomeScreenMethods14() {
         });
         if (Number(this.focusedPosterFlowToken || 0) !== Number(flowToken || 0) || !node.classList.contains("focused")) {
           return;
+        }
+      }
+      const mountGraceMs = getTrailerMountGraceMs(getTvRuntimePerformanceProfile());
+      if (mountGraceMs > 0) {
+        // Modern TVs defer the YouTube iframe mount until focus has been quiet
+        // for a moment. Constrained generations keep the previous timing.
+        const sinceNavigation = Date.now() - Number(this.lastModernHeroNavAt || 0);
+        const remainingGraceMs = mountGraceMs - sinceNavigation;
+        if (remainingGraceMs > 0) {
+          await new Promise((resolve) => {
+            setTimeout(resolve, remainingGraceMs);
+          });
+          if (Number(this.focusedPosterFlowToken || 0) !== Number(flowToken || 0) || !node.classList.contains("focused")) {
+            return;
+          }
         }
       }
 
@@ -108,9 +124,45 @@ export function createHomeScreenMethods14() {
         return;
       }
       if (this.layoutMode === "modern") {
-        // Commit bounds in the same render. Keeping the full text and letting
-        // CSS draw ellipsis avoids a full-text frame between background refreshes.
-        this.applyModernHeroDescriptionBounds(scope || this.container);
+        if (this.homeHeroBoundsSettleTimer) {
+          clearTimeout(this.homeHeroBoundsSettleTimer);
+          this.homeHeroBoundsSettleTimer = null;
+        }
+        if (this.homeHeroBoundsFrame) {
+          cancelAnimationFrame(this.homeHeroBoundsFrame);
+          this.homeHeroBoundsFrame = 0;
+        }
+        // Measuring here forced a layout in the middle of every hero update,
+        // two or three times per focus: 17 ms each on a 2025 OLED. The previous
+        // bounds stay applied meanwhile and CSS clamps the text, so one
+        // measurement after camera scroll settles is enough.
+        const scheduleBoundsFrame = () => {
+          if (!this.container || this.layoutMode !== "modern" || this.homeDomPreserved) {
+            return;
+          }
+          if (typeof this.isModernHydrationScrollActive === "function" && this.isModernHydrationScrollActive()) {
+            this.homeHeroBoundsSettleTimer = setTimeout(
+              () => {
+                this.homeHeroBoundsSettleTimer = null;
+                scheduleBoundsFrame();
+              },
+              Number(MODERN_HOME_CONSTANTS?.verticalScrollSettlePollMs || 60)
+            );
+            return;
+          }
+          this.homeHeroBoundsFrame = requestAnimationFrame(() => {
+            this.homeHeroBoundsFrame = 0;
+            if (!this.container || this.layoutMode !== "modern" || this.homeDomPreserved) {
+              return;
+            }
+            if (typeof this.isModernHydrationScrollActive === "function" && this.isModernHydrationScrollActive()) {
+              scheduleBoundsFrame();
+              return;
+            }
+            this.applyModernHeroDescriptionBounds(this.container);
+          });
+        };
+        scheduleBoundsFrame();
         return;
       }
       // Tizen fast path: the binary-search textContent loop below forces
@@ -155,6 +207,12 @@ export function createHomeScreenMethods14() {
       const nodes = root.querySelectorAll(truncationSelector);
       nodes.forEach((node) => {
         if (!(node instanceof HTMLElement)) {
+          return;
+        }
+        // The auto-scroller owns this description: rewriting its text would
+        // detach the track it translates. The hero update only schedules it, so
+        // the pending frame counts as ownership too.
+        if (node.classList.contains("hero-description-autoscroll") || this.heroDescriptionAutoScrollFrame) {
           return;
         }
         const currentText = node.textContent ?? "";

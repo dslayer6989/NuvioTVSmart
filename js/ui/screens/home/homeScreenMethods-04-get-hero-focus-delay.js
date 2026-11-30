@@ -1,4 +1,9 @@
 import * as internals from "./homeScreenContext.js";
+import {
+  CW_RELEASE_REFRESH_MARGIN_MS,
+  CW_RELEASE_REFRESH_MAX_WAIT_MS,
+  nextContinueWatchingReleaseMs
+} from "./continueWatchingStability.js";
 import { getTvRuntimePerformanceProfile } from "../../../platform/tvRuntimePerformance.js";
 import { startHomeContinueWatchingLoad } from "./homeContinueWatchingLoad.js";
 
@@ -102,6 +107,7 @@ export function createHomeScreenMethods04() {
     HERO_ROTATE_FIRST_DELAY_MS,
     HERO_ROTATE_INTERVAL_MS,
     HOME_CATALOG_REFRESH_TTL_MS,
+    HOME_ROUTE_RETURN_SETTLE_MS,
     HOME_STABLE_GATE_TIMEOUT_MS,
     logHomePerf,
     homePerfNow,
@@ -242,6 +248,38 @@ export function createHomeScreenMethods04() {
         console.warn("Home Continue Watching sync refresh failed", error);
       });
       return true;
+    },
+    /**
+     * Android observeContinueWatchingReleases: runs Continue Watching again when an
+     * upcoming episode airs (or a series without a next-up is due a recheck) while the
+     * app stays open. Waits in steps, since timers stall while the TV sleeps.
+     */
+    scheduleContinueWatchingReleaseRefresh() {
+      clearTimeout(this.continueWatchingReleaseTimer);
+      this.continueWatchingReleaseTimer = null;
+      const nowMs = Date.now();
+      const nextMs = nextContinueWatchingReleaseMs(this.continueWatchingDisplay, this.continueWatchingNoNextUpRecheckTimes, nowMs);
+      if (nextMs == null) {
+        return;
+      }
+      const waitMs = nextMs - nowMs + CW_RELEASE_REFRESH_MARGIN_MS;
+      this.continueWatchingReleaseTimer = setTimeout(
+        () => {
+          this.continueWatchingReleaseTimer = null;
+          if (waitMs > CW_RELEASE_REFRESH_MAX_WAIT_MS) {
+            this.scheduleContinueWatchingReleaseRefresh();
+            return;
+          }
+          if (Router.getCurrent() !== "home") {
+            // Home loads Continue Watching again when it is shown.
+            return;
+          }
+          void this.refreshHomeContinueWatchingAfterSync().catch((error) => {
+            console.warn("Continue Watching release refresh failed", error);
+          });
+        },
+        Math.min(waitMs, CW_RELEASE_REFRESH_MAX_WAIT_MS)
+      );
     },
     refreshHomeContinueWatchingAfterSync() {
       if (Router.getCurrent() !== "home" || this.homeBackgroundRefreshPending || this.homeBackgroundRefreshPromise) {
@@ -403,7 +441,10 @@ export function createHomeScreenMethods04() {
         }
         this.lastHomeCatalogRefreshAtMs = Date.now();
         const refreshedRows = await this.fetchCatalogRows(descriptors, {
-          batchSize: this.getDeferredCatalogBatchSize()
+          batchSize: this.getDeferredCatalogBatchSize(),
+          // Android re-requests page one on every stale refresh; the response
+          // cache must not answer it with the page that is already on screen.
+          forceRefresh: true
         });
         if (
           token !== this.homeLoadToken ||
@@ -469,6 +510,24 @@ export function createHomeScreenMethods04() {
       ]);
     },
     async refreshHomeAfterRouteReturn({ preserveReturnState = true, reason = "route-return" } = {}) {
+      // Focus restoration and the first D-pad presses own the frames right
+      // after a route return. Let them settle before rebuilding the input
+      // signature and reconciling watch/catalog state. A newer mount or a
+      // cleanup bumps homeLoadToken and drops the pending work.
+      const token = this.homeLoadToken;
+      if (this.homeRouteReturnRefreshTimer) {
+        clearTimeout(this.homeRouteReturnRefreshTimer);
+        this.homeRouteReturnRefreshTimer = null;
+      }
+      await new Promise((resolve) => {
+        this.homeRouteReturnRefreshTimer = setTimeout(() => {
+          this.homeRouteReturnRefreshTimer = null;
+          resolve();
+        }, HOME_ROUTE_RETURN_SETTLE_MS);
+      });
+      if (token !== this.homeLoadToken || Router.getCurrent() !== "home") {
+        return false;
+      }
       // Android retains Home's rows on resume. Rebuild only for changed inputs
       // or an interrupted catalog load; otherwise reconcile watch state and
       // merge catalog page one only after the shared freshness window expires.
@@ -477,7 +536,6 @@ export function createHomeScreenMethods04() {
         return this.requestHomeBackgroundRefresh({ preserveReturnState, reason });
       }
       this.retryPendingCatalogRows();
-      const token = this.homeLoadToken;
       return Promise.all([
         this.refreshHomeContinueWatchingAfterSync(),
         this.refreshHomeCatalogsIfStale({ reason }),
@@ -650,6 +708,10 @@ export function createHomeScreenMethods04() {
         clearTimeout(this.heroBackdropPreloadTimer);
         this.heroBackdropPreloadTimer = null;
       }
+      if (this.heroEnrichDwellTimer) {
+        clearTimeout(this.heroEnrichDwellTimer);
+        this.heroEnrichDwellTimer = null;
+      }
       if (this.deferredContinueWatchingFocusTimer) {
         clearTimeout(this.deferredContinueWatchingFocusTimer);
         this.deferredContinueWatchingFocusTimer = null;
@@ -659,18 +721,18 @@ export function createHomeScreenMethods04() {
     },
     startHeroRotation() {
       this.stopHeroRotation();
-      if (this.layoutMode === "modern" || this.isPerformanceConstrained()) {
+      if (this.layoutMode === "modern" || this.isPerformanceConstrained() || this.heroDescriptionScrollHolding) {
         return;
       }
       if (!Array.isArray(this.heroCandidates) || this.heroCandidates.length <= 1) {
         return;
       }
       this.heroRotateTimeout = setTimeout(() => {
-        if (!this.container?.querySelector(".home-hero-card.focusable.focused")) {
+        if (!this.heroDescriptionScrollHolding && !this.container?.querySelector(".home-hero-card.focusable.focused")) {
           this.rotateHero(1);
         }
         this.heroRotateTimer = setInterval(() => {
-          if (!this.container?.querySelector(".home-hero-card.focusable.focused")) {
+          if (!this.heroDescriptionScrollHolding && !this.container?.querySelector(".home-hero-card.focusable.focused")) {
             this.rotateHero(1);
           }
         }, HERO_ROTATE_INTERVAL_MS);

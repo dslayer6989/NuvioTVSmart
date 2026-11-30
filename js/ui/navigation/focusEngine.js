@@ -1,4 +1,5 @@
 import { Router } from "./routerState.js";
+import { focusWithoutScroll } from "./focusWithoutScroll.js";
 import { Platform } from "../../platform/index.js";
 
 // Hold detection must use when the key was pressed/released, not when a busy main thread got to the
@@ -62,10 +63,22 @@ export const FocusEngine = {
   init() {
     this.boundHandleKey = this.handleKey.bind(this);
     this.boundHandleKeyUp = this.handleKeyUp.bind(this);
+    // Android drops the keys of a window that lost focus. A TV can background
+    // the app with a key still held, so its keyup never arrives; drop the
+    // tracking here too or the Back latch swallows the next Back press.
+    this.boundResetActiveKeys = this.resetActiveKeys.bind(this);
+    this.boundResetActiveKeysWhenHidden = () => {
+      if (document.hidden || document.webkitHidden) {
+        this.boundResetActiveKeys();
+      }
+    };
     this.boundHandlePointerMove = this.handlePointerMove.bind(this);
     this.boundHandlePointerClick = this.handlePointerClick.bind(this);
     document.addEventListener("keydown", this.boundHandleKey, true);
     document.addEventListener("keyup", this.boundHandleKeyUp, true);
+    window.addEventListener("blur", this.boundResetActiveKeys);
+    document.addEventListener("visibilitychange", this.boundResetActiveKeysWhenHidden);
+    document.addEventListener("webkitvisibilitychange", this.boundResetActiveKeysWhenHidden);
     if (Platform.isWebOS()) {
       document.addEventListener("mousemove", this.boundHandlePointerMove, true);
       document.addEventListener("pointermove", this.boundHandlePointerMove, true);
@@ -218,6 +231,11 @@ export const FocusEngine = {
     });
   },
 
+  resetActiveKeys() {
+    this.activeBackKeyIdentities.clear();
+    this.activeKeyDownStartedAt.clear();
+  },
+
   getKeyIdentity(event) {
     if (Platform.isBackEvent(event)) {
       return "back";
@@ -277,13 +295,7 @@ export const FocusEngine = {
       }
     });
     target.classList.add("focused");
-    try {
-      target.focus({ preventScroll: true });
-    } catch (_) {
-      try {
-        target.focus();
-      } catch (_) {}
-    }
+    focusWithoutScroll(target);
     currentScreen?.onPointerFocus?.(target, event);
     this.lastPointerFocusTarget = target;
     return true;
