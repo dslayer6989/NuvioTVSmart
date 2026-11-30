@@ -3,7 +3,6 @@ import { MediaServerSyncService } from "./core/profile/mediaServerSyncService.js
 import { installCustomPosterFallback } from "./core/poster/customPoster.js";
 import { installWebOsImgurImageFallback } from "./core/media/imageProxy.js";
 import { AmbientMode } from "./ui/ambient/ambientMode.js";
-/* global __NUVIO_APP_VERSION__ */
 
 import "./core/diagnostics/consoleDebugBuffer.js";
 import { detailWatchedEnrichmentService } from "./data/repository/detailWatchedEnrichmentService.js";
@@ -29,9 +28,6 @@ import { PluginServiceClient } from "./platform/pluginServiceClient.js";
 import { getTvRuntimePerformanceProfile } from "./platform/tvRuntimePerformance.js";
 import { LocalStore } from "./core/storage/localStore.js";
 import { I18n } from "./i18n/index.js";
-import { getLatestAppUpdateWithRetry } from "./core/update/appUpdateService.js";
-import { shouldShowUpdate } from "./core/update/updateBannerPolicy.js";
-import { showAppUpdatePrompt } from "./ui/components/appUpdatePrompt.js";
 import { resolveExperienceRoute } from "./core/profile/experienceModeRouting.js";
 import { PluginRuntime } from "./core/player/pluginRuntime.js";
 import { installPartyEffects } from "./ui/screens/party/partyEffects.js";
@@ -62,11 +58,6 @@ const SIGNED_OUT_ALLOWED_ROUTES = new Set([
 ]);
 let hasSelectedProfileThisSession = false;
 let appShellRendered = false;
-let updateCheckStarted = false;
-
-const APP_VERSION = typeof __NUVIO_APP_VERSION__ !== "undefined" ? __NUVIO_APP_VERSION__ : "0.0.0";
-const UPDATE_DISMISSED_TAG_KEY = "app_update_dismissed_tag";
-const UPDATE_ROUTE_WAIT_TIMEOUT_MS = 60_000;
 
 function markBootStage(stage) {
   const guard = globalThis.NuvioBootGuard;
@@ -85,44 +76,6 @@ function loginTrace(event, data) {
 
 function shouldDisableTizenPluginSupport() {
   return Platform.isTizen() && !TizenCapabilities.canUsePlugins();
-}
-
-async function waitForInitialRoute(timeoutMs = UPDATE_ROUTE_WAIT_TIMEOUT_MS) {
-  const startedAt = Date.now();
-  while (!Router.getCurrent() && Date.now() - startedAt < timeoutMs) {
-    await new Promise((resolve) => setTimeout(resolve, 100));
-  }
-  return Boolean(Router.getCurrent());
-}
-
-async function checkForAppUpdateOnStartup() {
-  if (updateCheckStarted) {
-    return;
-  }
-  updateCheckStarted = true;
-
-  try {
-    // Tizen can spend longer restoring the authenticated route because the
-    // WebView and profile-sync requests start cold. Do not let a fast GitHub
-    // response get discarded while Router is still waiting for that route.
-    if (!(await waitForInitialRoute())) {
-      return;
-    }
-
-    const update = await getLatestAppUpdateWithRetry({ currentVersion: APP_VERSION });
-    if (!update) {
-      return;
-    }
-    const dismissedTag = LocalStore.get(UPDATE_DISMISSED_TAG_KEY, null);
-    if (!shouldShowUpdate({ isRemoteNewer: true, dismissedTag, updateTag: update.tag })) {
-      return;
-    }
-    showAppUpdatePrompt(update, {
-      onClose: () => LocalStore.set(UPDATE_DISMISSED_TAG_KEY, update.tag)
-    });
-  } catch (error) {
-    console.warn("App update check failed", error);
-  }
 }
 
 function isSignedOutRouteAllowed() {
@@ -597,7 +550,6 @@ async function bootstrapApp() {
   if (!getTvRuntimePerformanceProfile().isPerformanceConstrained) {
     warmStreamingLibs({ delayMs: 1400 });
   }
-  void checkForAppUpdateOnStartup();
 
   markBootStage("Restoring session");
   DeviceSessionRegistration.start();

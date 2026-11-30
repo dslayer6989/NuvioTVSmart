@@ -128,10 +128,6 @@ import {
 
 import { renderLoadingIndicator } from "../../components/loadingIndicator.js";
 
-import { getLatestAppUpdate } from "../../../core/update/appUpdateService.js";
-
-import { showAppUpdatePrompt } from "../../components/appUpdatePrompt.js";
-
 import { translateOptionLabel } from "./settingsScreenHelpers-04-row-icons.js";
 
 export const AVAILABLE_LANGUAGES = [

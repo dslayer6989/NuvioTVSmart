@@ -128,10 +128,6 @@ import {
 
 import { renderLoadingIndicator } from "../../components/loadingIndicator.js";
 
-import { getLatestAppUpdate } from "../../../core/update/appUpdateService.js";
-
-import { showAppUpdatePrompt } from "../../components/appUpdatePrompt.js";
-
 import { AVAILABLE_LANGUAGES } from "./settingsScreenHelpers-02-available-languages.js";
 
 export function clampSubtitleTextOpacity(value) {
@@ -310,6 +306,7 @@ export const SECTION_META = [
     subtitleKey: "settings.sections.contentDiscovery.subtitle",
     subtitle: "Add-ons, plugins, catalogs, and discovery sources"
   },
+  { id: "liveTv", label: "Live TV", subtitle: "Addon link, guide refresh, favorites" },
   {
     id: "plugins",
     labelKey: "settings.sections.plugins.label",
@@ -355,6 +352,7 @@ export const SECTION_ICONS = {
   appearance: "palette",
   layout: "grid_view",
   contentDiscovery: "explore",
+  liveTv: "live_tv",
   plugins: "build",
   integration: "link",
   streams: "style",

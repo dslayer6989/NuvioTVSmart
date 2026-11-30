@@ -128,10 +128,6 @@ import {
 
 import { renderLoadingIndicator } from "../../components/loadingIndicator.js";
 
-import { getLatestAppUpdate } from "../../../core/update/appUpdateService.js";
-
-import { showAppUpdatePrompt } from "../../components/appUpdatePrompt.js";
-
 import { debridOptionList } from "./settingsScreenHelpers-05-mask-value.js";
 
 export function debridRuleRows(preferences = {}) {

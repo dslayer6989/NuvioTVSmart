@@ -1,3 +1,4 @@
+import { renderLiveTvSettingsSection } from "../../../livetv/liveTvSettings.js";
 import { renderAmbientSection } from "./settingsAmbientSection.js";
 import { renderWatchPartySection } from "./settingsWatchPartySection.js";
 /* eslint-disable no-unused-vars */
@@ -10,9 +11,7 @@ export function createSettingsScreenMethods12() {
     renderMemberBrandWordmark,
     bindRootSidebarEvents,
     renderRootSidebar,
-    getLatestAppUpdate,
-    showAppUpdatePrompt,
-    CURRENT_APP_VERSION,
+    getLatestReleaseInfo,
     SETTINGS_VERSION_LABEL,
     PRIVACY_URL,
     SECTION_META,
@@ -122,12 +121,26 @@ export function createSettingsScreenMethods12() {
       this.actionMap.set("about:supporters", () => Router.navigate("supportersContributors"));
       this.actionMap.set("about:licenses", () => Router.navigate("licensesAttributions"));
       this.actionMap.set("about:checkUpdates", async () => {
+        // A TV app cannot install its own package, so this reports the newest release and lets
+        // the Nuvio TV Smart Installer on a computer do the update.
         this.aboutUpdateStatus = t("update_checking", {}, "Checking for updates…");
         await this.render({ refreshModel: false });
         try {
-          const update = await getLatestAppUpdate({ currentVersion: CURRENT_APP_VERSION });
-          this.aboutUpdateStatus = update ? String(update.tag || "") : t("update_latest_version", {}, "You’re using the latest version.");
-          if (update) showAppUpdatePrompt(update);
+          const release = await getLatestReleaseInfo();
+          if (release) {
+            const installer = t(
+              "update_installer_required",
+              {},
+              "Use Nuvio TV Installer to update the app on your TV."
+            );
+            this.aboutUpdateStatus = `${release.title || release.tag} — ${installer}`;
+          } else {
+            this.aboutUpdateStatus = t(
+              "update_latest_version",
+              {},
+              "You’re using the latest version."
+            );
+          }
         } catch (_) {
           this.aboutUpdateStatus = t("update_error_check_failed", {}, "Update check failed");
         }
@@ -189,6 +202,7 @@ export function createSettingsScreenMethods12() {
       if (section.id === "ambient") return renderAmbientSection.call(this);
       if (section.id === "layout") return this.renderLayoutSection(model);
       if (section.id === "contentDiscovery") return this.renderContentDiscoverySection();
+      if (section.id === "liveTv") return renderLiveTvSettingsSection.call(this, model);
       if (section.id === "plugins") return this.renderPluginsSection(model);
       if (section.id === "integration") return this.renderIntegrationSection(model);
       if (section.id === "streams") return this.renderStreamsSection(model);

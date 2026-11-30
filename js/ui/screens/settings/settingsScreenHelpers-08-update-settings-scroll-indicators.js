@@ -129,10 +129,6 @@ import {
 
 import { renderLoadingIndicator } from "../../components/loadingIndicator.js";
 
-import { getLatestAppUpdate } from "../../../core/update/appUpdateService.js";
-
-import { showAppUpdatePrompt } from "../../components/appUpdatePrompt.js";
-
 import { getScrollMax, getScrollPosition } from "./settingsScreenHelpers-07-normalize-tmdb-language-code.js";
 import { SECTION_META } from "./settingsScreenHelpers-03-clamp-subtitle-text-opacity.js";
 import { arePluginsSupported } from "./settingsScreenHelpers-04-row-icons.js";

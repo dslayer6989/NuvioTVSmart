@@ -136,9 +136,9 @@ export {
 
 export { renderLoadingIndicator } from "../../components/loadingIndicator.js";
 
-export { getLatestAppUpdate } from "../../../core/update/appUpdateService.js";
-
-export { showAppUpdatePrompt } from "../../components/appUpdatePrompt.js";
+// Settings > About > Check for updates only reports the newest release: a TV cannot install
+// its own package, so the installer does the actual update.
+export { getLatestReleaseInfo } from "../../../core/update/appUpdateService.js";
 
 export {
   SETTINGS_UI_STATE_KEY,
