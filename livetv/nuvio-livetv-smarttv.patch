@@ -1,12 +1,13 @@
 diff --git a/appinfo.json b/appinfo.json
-index 854c5b5639fc00d17dec0400db168e6266f4b1e0..ef3ec2e10b48186fe79f02f4274babdb0f682436 100644
+index 854c5b5639fc00d17dec0400db168e6266f4b1e0..1996dd01010f652ddb4950b25d8378b7a729dd9f 100644
 --- a/appinfo.json
 +++ b/appinfo.json
 @@ -1,10 +1,10 @@
  {
 -  "id": "space.nuvio.webos",
+-  "version": "1.5.2",
 +  "id": "com.wgdively.nuvio.livetv",
-   "version": "1.5.2",
++  "version": "1.5.3",
    "vendor": "Nuvio Media",
    "type": "web",
    "main": "index.html",
@@ -14549,6 +14550,19 @@ index b942e846b95d6482f895c8ca25d5ccc9743d4005..07e296e1bba8acf16274b80a69fee0f7
      syncBrandWordmarks(themeName);
      syncLoadingIndicatorPalette(colors);
      document.documentElement.style.setProperty("color-scheme", "dark");
+diff --git a/package.json b/package.json
+index 6454cc2c2a27c11c212a3adee05b9092d4b58f71..3e97d0ee8202fa2953ffea898c38e34c30549962 100644
+--- a/package.json
++++ b/package.json
+@@ -2,7 +2,7 @@
+   "name": "nuvio-tv-smart",
+   "private": true,
+   "type": "module",
+-  "version": "1.5.2",
++  "version": "1.5.3",
+   "engines": {
+     "node": "^22.22.3 || ^24.15.0 || >=26.0"
+   },
 diff --git a/scripts/ares-inspect-webos.mjs b/scripts/ares-inspect-webos.mjs
 index f7775e0588ef0c46c5889f850fcae289ccbe9810..795d32f8d85a6083734e24631a9e766829fe79b3 100644
 --- a/scripts/ares-inspect-webos.mjs
