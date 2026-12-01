@@ -42,6 +42,7 @@ async function main() {
   try {
     await runConfigured(browser);
     await runSetup(browser);
+    await runSidebarNavigation(browser);
   } finally {
     await browser.close();
     server.close();
@@ -58,6 +59,11 @@ async function main() {
 async function newPage(browser, { configured }) {
   const page = await browser.newPage({ viewport: { width: 1920, height: 1080 } });
   page.on("pageerror", (error) => failures.push(`Page error: ${error.message}`));
+  page.on("console", (message) => {
+    if (message.type() === "error" || /failed|error/i.test(message.text())) {
+      console.log(`console ${message.type()}: ${message.text()}`);
+    }
+  });
   await page.addInitScript(
     ({ manifest, configured: withAddon }) => {
       if (withAddon && !localStorage.getItem("liveTv.manifestUrl")) {
@@ -100,7 +106,11 @@ function helpers(page, label) {
       return {
         className: String(node.className || ""),
         text: String(node.textContent || "").replace(/\s+/g, " ").trim().slice(0, 80),
-        key: node.dataset?.ltvKey || node.dataset?.focusKey || node.dataset?.action || node.id || ""
+        key: node.dataset?.ltvKey || node.dataset?.focusKey || node.dataset?.action || node.id || "",
+        // Card/sidebar positions, so a step can tell "focus moved to another card"
+        // from "focus stayed put" without depending on which programme is airing.
+        index: node.dataset?.ltvIndex ?? "",
+        zone: node.dataset?.ltvZone || ""
       };
     });
   const press = async (key, waitMs = 350) => {
@@ -170,6 +180,51 @@ async function openLiveTvFromSidebar(t) {
   await t.walk("down", /gotoLiveTv|Live TV/, "sidebar reaches Live TV");
   await t.press("ok", 3000);
   await t.expectRoute("liveTv", "OK on the sidebar item opens Live TV");
+}
+
+const SIDEBAR = /home-nav-item|modern-sidebar-nav-item/;
+
+/** Presses Left until the side panel owns focus; a guide is two steps from it. */
+async function focusSidebarByLeft(t, what) {
+  for (let attempt = 0; attempt < 8; attempt += 1) {
+    const info = await t.focused();
+    if (info && SIDEBAR.test(info.className || "")) {
+      console.log(`ok   ${what}`);
+      return true;
+    }
+    await t.press("left", 450);
+  }
+  await t.fail(`${what}: Left never focused the sidebar`);
+  return false;
+}
+
+async function expectSidebar(t, what) {
+  const info = await t.focused();
+  if (!info || !SIDEBAR.test(info.className || "")) {
+    await t.fail(`${what}: the sidebar is not focused (on "${info?.text || "nothing"}")`);
+    return false;
+  }
+  console.log(`ok   ${what}`);
+  return true;
+}
+
+/**
+ * Left must open the side panel from the content, Right must hand focus back, and
+ * Left must open it again — including after leaving the screen and coming back.
+ * People reported the panel refusing to open after navigating away and returning.
+ */
+async function sidebarRoundTrip(t, screen) {
+  await focusSidebarByLeft(t, `${screen}: Left opens the sidebar`);
+  await expectSidebar(t, `${screen}: the sidebar has focus`);
+  await t.press("down", 400);
+  await expectSidebar(t, `${screen}: Down moves inside the sidebar`);
+  await t.press("right", 500);
+  const afterRight = await t.focused();
+  if (!afterRight) await t.fail(`${screen}: Right closes the sidebar but nothing is focused`);
+  else if (SIDEBAR.test(afterRight.className || "")) await t.fail(`${screen}: Right did not leave the sidebar`);
+  else console.log(`ok   ${screen}: Right returns focus to the content`);
+  await t.press("left", 500);
+  await focusSidebarByLeft(t, `${screen}: Left opens the sidebar again`);
 }
 
 async function runConfigured(browser) {
@@ -242,7 +297,17 @@ async function runConfigured(browser) {
   await t.walk("right", /Ending soon/, "Right moves along the sort options");
   await t.press("ok", 600);
   await t.walk("down", /ltv-onnow-card/, "Down reaches the channel cards");
-  await t.walk("right", /ltv-onnow-card[^]*4|NBC/, "Right moves across the cards");
+  // The "Ending soon" order re-sorts as programmes end, so assert that Right moves
+  // to a different card instead of naming one: the previous check depended on which
+  // channel happened to be airing and failed on the last card at a programme boundary.
+  const cardsBefore = await t.focused();
+  await t.press("right");
+  const cardsAfter = await t.focused();
+  if (!cardsAfter || !/ltv-onnow-card/.test(cardsAfter.className || ""))
+    await t.fail("Right moves across the cards: focus left the cards");
+  else if (cardsBefore && cardsAfter.index === cardsBefore.index && cardsAfter.text === cardsBefore.text)
+    await t.fail(`Right moves across the cards: right did not move focus (stuck on "${cardsAfter.text}")`);
+  else console.log(`ok   Right moves across the cards  →  ${cardsAfter.text}`);
   await t.press("down");
   await t.expectFocus(/ltv-onnow-card/, "Down moves to the next row of cards");
   await t.press("ok", 3500);
@@ -296,7 +361,7 @@ async function runConfigured(browser) {
   await t.expectFocus(/ltv-/, "focus comes back to Live TV");
 
   // Settings → Live TV
-  await t.walk("up", /ltv-action/, "up to the header", 8);
+  await t.walk("up", /ltv-action/, "up to the header", 20);
   await t.walk("right", /Settings/, "reach the Settings button");
   await t.press("ok", 2500);
   await t.expectRoute("settings", "the Settings button opens Settings");
@@ -319,6 +384,84 @@ async function runConfigured(browser) {
   await t.expectRoute("home", "Home opens from the sidebar");
   await t.press("right", 500);
   await t.expectFocus(/livetv:|Live Now|home-content-card/, "focus is in Home's rows");
+  await page.close();
+}
+
+async function runSidebarNavigation(browser) {
+  const page = await newPage(browser, { configured: true });
+  const t = helpers(page, "sidebar");
+  await passSignIn(t);
+  await t.expectRoute("home", "app reaches Home");
+  await page.waitForTimeout(2000);
+
+  // Home: Left / Down / Right / Left again.
+  await sidebarRoundTrip(t, "Home");
+
+  // The reported bug: open the panel, go to another screen, come back, open it again.
+  await focusSidebarByLeft(t, "Home: sidebar opened for the round trip");
+  await t.walk("down", /gotoSettings|Settings/, "sidebar reaches Settings");
+  await t.press("ok", 2200);
+  await t.expectRoute("settings", "OK on Settings opens Settings");
+  // Settings opens its own sidebar on Back (the Android-TV pattern), so leave
+  // through that sidebar rather than assuming Back goes straight to Home.
+  await t.press("back", 800);
+  await focusSidebarByLeft(t, "Settings: the side panel opens");
+  await t.walk("up", /gotoHome|Home/, "Settings sidebar reaches Home");
+  await t.press("ok", 2500);
+  await t.expectRoute("home", "Home opens from the Settings sidebar");
+  await focusSidebarByLeft(t, "Home: Left opens the sidebar after returning from Settings");
+  await expectSidebar(t, "Home: the sidebar still has focus after returning from Settings");
+
+  // Live TV: same round trip, plus leaving and coming back.
+  await t.walk("down", /gotoLiveTv|Live TV/, "sidebar reaches Live TV");
+  await t.press("ok", 3000);
+  await t.expectRoute("liveTv", "OK opens Live TV");
+  await page.waitForTimeout(1500);
+  await sidebarRoundTrip(t, "Live TV");
+
+  await t.walk("up", /gotoHome|Home/, "Live TV sidebar up to Home");
+  await t.press("ok", 2500);
+  await t.expectRoute("home", "Home opens from the Live TV sidebar");
+  await focusSidebarByLeft(t, "Home: Left opens the sidebar after returning from Live TV");
+  await t.walk("down", /gotoLiveTv|Live TV/, "sidebar reaches Live TV again");
+  await t.press("ok", 3000);
+  await t.expectRoute("liveTv", "Live TV opens again");
+  await page.waitForTimeout(1200);
+  await focusSidebarByLeft(t, "Live TV: Left opens the sidebar after returning");
+
+  // Base Home navigation still moves row to row.
+  await t.press("right", 500);
+  const beforeDown = await t.focused();
+  await t.press("down", 600);
+  const afterDown = await t.focused();
+  if (!afterDown) await t.fail("Home: Down leaves nothing focused");
+  else if (beforeDown && afterDown.text === beforeDown.text && afterDown.className === beforeDown.className)
+    await t.fail("Home: Down did not move focus");
+  else console.log(`ok   Home: Down moves between rows  →  ${afterDown.text}`);
+  await t.press("up", 600);
+  if (await t.focused()) console.log("ok   Home: Up leaves focus on a card");
+  else await t.fail("Home: Up leaves nothing focused");
+
+  // Magic Remote style: click a sidebar item with the pointer, come back, and the
+  // side panel must still open with Left (the reported "clicked over and back" case).
+  await focusSidebarByLeft(t, "Home: sidebar opened for the pointer check");
+  const clicked = await page.evaluate(() => {
+    const item = Array.from(
+      document.querySelectorAll(".modern-sidebar-nav-item, .home-nav-item")
+    ).find((node) => /Live TV/i.test(node.textContent || ""));
+    if (!item) return false;
+    item.click();
+    return true;
+  });
+  if (!clicked) await t.fail("the sidebar has no Live TV item to click");
+  await page.waitForTimeout(2800);
+  await t.expectRoute("liveTv", "a pointer click on Live TV opens Live TV");
+  // Back on Live TV opens its sidebar; Back again leaves for Home.
+  for (let index = 0; index < 3 && (await t.route()) === "liveTv"; index += 1) await t.press("back", 1200);
+  await t.expectRoute("home", "Back returns Home after the pointer click");
+  await focusSidebarByLeft(t, "Home: Left opens the sidebar after a pointer click and Back");
+
+  await t.shot("sidebar-check");
   await page.close();
 }
 

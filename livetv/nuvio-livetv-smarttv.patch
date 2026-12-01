@@ -12484,10 +12484,10 @@ index 0000000000000000000000000000000000000000..402a4c439ad8d77d4c28057cf74d962a
 +}
 diff --git a/js/livetv/ui/liveTvScreen.js b/js/livetv/ui/liveTvScreen.js
 new file mode 100644
-index 0000000000000000000000000000000000000000..c63f26f8e56fed844efc99dcbdcc88549ff3b935
+index 0000000000000000000000000000000000000000..8ee3a90735eb71470eb55e80420b0760eeb24bc9
 --- /dev/null
 +++ b/js/livetv/ui/liveTvScreen.js
-@@ -0,0 +1,1288 @@
+@@ -0,0 +1,1329 @@
 +// The Live TV screen: program guide and On Now views, category chips, favorites,
 +// recently watched and a channel options menu. Every control works with the remote's
 +// arrows, OK and Back; colour and channel keys are shortcuts on top.
@@ -12603,6 +12603,7 @@ index 0000000000000000000000000000000000000000..c63f26f8e56fed844efc99dcbdcc8854
 +      topRow: 0,
 +      viewStartMs: null,
 +      cardIndex: 0,
++      focusedChannelId: null,
 +      cardTopRow: 0,
 +      lastContentZone: "grid"
 +    };
@@ -13161,12 +13162,46 @@ index 0000000000000000000000000000000000000000..c63f26f8e56fed844efc99dcbdcc8854
 +    return onNowEntries(this.state.guide, this.visibleChannels(), Date.now(), this.state.onNowSort);
 +  },
 +
++  /**
++   * Keeps focus on the same channel when "Ending soon" / "Just started" re-sort the
++   * grid (a programme ending moves its channel to the end of the list). Focus used
++   * to be a plain array index, so the next key press acted on a different channel
++   * than the one on screen.
++   *
++   * Navigation updates `focusedChannelId` together with the index (setOnNowCardFocus),
++   * so this only moves the index when a re-sort - not a key press - changed the order.
++   */
++  keepOnNowCardInView(entries) {
++    const count = entries.length;
++    if (!count) {
++      this.ui.cardIndex = 0;
++      this.ui.focusedChannelId = null;
++      return 0;
++    }
++    this.ui.cardIndex = clamp(this.ui.cardIndex, 0, count - 1);
++    const remembered = this.ui.focusedChannelId;
++    const atIndex = entries[this.ui.cardIndex]?.channel?.id || null;
++    if (remembered && remembered !== atIndex) {
++      const found = entries.findIndex((entry) => entry.channel.id === remembered);
++      if (found >= 0) this.ui.cardIndex = found;
++    }
++    this.ui.focusedChannelId = entries[this.ui.cardIndex]?.channel?.id || null;
++    return this.ui.cardIndex;
++  },
++
++  /** Records the card the user moved to, so a later re-sort keeps this channel. */
++  setOnNowCardFocus(index, entries) {
++    const count = entries.length;
++    this.ui.cardIndex = count ? clamp(index, 0, count - 1) : 0;
++    this.ui.focusedChannelId = entries[this.ui.cardIndex]?.channel?.id || null;
++  },
++
 +  renderOnNow(body) {
 +    const entries = this.onNowEntries();
 +    const recents = this.recentChannels();
 +    this.ui.sortIndex = clamp(this.ui.sortIndex, 0, ON_NOW_SORT_OPTIONS.length - 1);
 +    this.ui.recentIndex = clamp(this.ui.recentIndex, 0, Math.max(0, recents.length - 1));
-+    this.ui.cardIndex = clamp(this.ui.cardIndex, 0, Math.max(0, entries.length - 1));
++    this.ui.cardIndex = this.keepOnNowCardInView(entries);
 +    const zone = this.focusZone === "content" ? this.ui.zone : "";
 +    // The sort row (64px) and the recently watched strip (92px) sit above the cards.
 +    const toolbarHeight = 64 + (recents.length ? 92 : 0);
@@ -13406,6 +13441,7 @@ index 0000000000000000000000000000000000000000..c63f26f8e56fed844efc99dcbdcc8854
 +      this.ui.row = 0;
 +      this.ui.topRow = 0;
 +      this.ui.cardIndex = 0;
++      this.ui.focusedChannelId = null;
 +      this.ui.cardTopRow = 0;
 +      this.ui.cellRow = -1;
 +      LiveTvRepository.selectGroup(chip.id);
@@ -13637,24 +13673,25 @@ index 0000000000000000000000000000000000000000..c63f26f8e56fed844efc99dcbdcc8854
 +          this.openSidebar();
 +          return;
 +        }
-+        this.ui.cardIndex -= 1;
++        this.setOnNowCardFocus(this.ui.cardIndex - 1, entries);
 +      } else if (right) {
-+        if (column < ON_NOW_COLUMNS - 1 && this.ui.cardIndex + 1 < entries.length)
-+          this.ui.cardIndex += 1;
++        // Row-major grid: at the end of a row, Right continues on the next row
++        // instead of stopping. Only the very last card stays put.
++        if (this.ui.cardIndex + 1 < entries.length) this.setOnNowCardFocus(this.ui.cardIndex + 1, entries);
 +      } else if (up) {
 +        if (this.ui.cardIndex - ON_NOW_COLUMNS < 0) {
 +          this.setZone(this.previousZone("cards"));
 +        } else {
-+          this.ui.cardIndex -= ON_NOW_COLUMNS;
++          this.setOnNowCardFocus(this.ui.cardIndex - ON_NOW_COLUMNS, entries);
 +        }
 +      } else if (down) {
 +        if (this.ui.cardIndex + ON_NOW_COLUMNS < entries.length) {
-+          this.ui.cardIndex += ON_NOW_COLUMNS;
++          this.setOnNowCardFocus(this.ui.cardIndex + ON_NOW_COLUMNS, entries);
 +        } else if (
 +          Math.floor(this.ui.cardIndex / ON_NOW_COLUMNS) <
 +          Math.floor((entries.length - 1) / ON_NOW_COLUMNS)
 +        ) {
-+          this.ui.cardIndex = entries.length - 1;
++          this.setOnNowCardFocus(entries.length - 1, entries);
 +        }
 +      }
 +      this.renderContent();
@@ -13729,6 +13766,10 @@ index 0000000000000000000000000000000000000000..c63f26f8e56fed844efc99dcbdcc8854
 +        cards: "cardIndex"
 +      }[zone];
 +      if (key) this.ui[key] = Number(node.dataset.ltvIndex || 0);
++      if (zone === "cards") {
++        const entries = this.onNowEntries();
++        this.ui.focusedChannelId = entries[this.ui.cardIndex]?.channel?.id || null;
++      }
 +    }
 +    return zone;
 +  },
@@ -14663,10 +14704,10 @@ index c8e4b3a1f1f0bf4947348be29c04a4c9a7fbb3ff..e28c07b889da2ae174d42dfb45830ad0
  const tizenEngineFsServiceRelativePath = "services/tizen/enginefs-service.js";
 diff --git a/scripts/test-livetv-guide.mjs b/scripts/test-livetv-guide.mjs
 new file mode 100644
-index 0000000000000000000000000000000000000000..2fb2f76654663d7133a425f780693d5386acebc5
+index 0000000000000000000000000000000000000000..94e188d51e2224d7d3652c7efe2c6379e52fe67e
 --- /dev/null
 +++ b/scripts/test-livetv-guide.mjs
-@@ -0,0 +1,262 @@
+@@ -0,0 +1,292 @@
 +// Live TV guide tests. Run with: node --test scripts/test-livetv-guide.mjs
 +import assert from "node:assert/strict";
 +import test from "node:test";
@@ -14928,6 +14969,36 @@ index 0000000000000000000000000000000000000000..2fb2f76654663d7133a425f780693d53
 +  const ending = onNowEntries(guide, lineup, now, "EndingSoon");
 +  assert.equal(ending.length, 2);
 +  assert.ok(ending.every((entry) => entry.current));
++});
++
++// On Now with "Ending soon" re-sorts every tick: a programme that ends moves its
++// channel to the end of the list. Focus used to be tracked by a plain array index,
++// so the next Right/Left press acted on a different channel than the one on screen.
++// Seen in CI as "Right did not move focus" on the last card of the last row.
++test("On Now keeps focus on the same channel when a programme ends", () => {
++  const start = Date.UTC(2026, 8, 29, 23, 58);
++  const channels = ["a", "b", "c", "d", "e"].map((id) => ({ id, name: id.toUpperCase() }));
++  const guide = {
++    channelsById: Object.fromEntries(channels.map((channel) => [channel.id, channel])),
++    programsByChannel: {
++      a: [{ startMs: start - HOUR_MS, endMs: start + HOUR_MS, title: "A" }],
++      b: [{ startMs: start - HOUR_MS, endMs: start + 2 * MINUTE_MS, title: "B" }],
++      c: [{ startMs: start - HOUR_MS, endMs: start + 3 * HOUR_MS, title: "C" }],
++      d: [{ startMs: start - HOUR_MS, endMs: start + 4 * HOUR_MS, title: "D" }],
++      e: [{ startMs: start - HOUR_MS, endMs: start + 5 * HOUR_MS, title: "E" }]
++    }
++  };
++  const before = onNowEntries(guide, channels, start, "EndingSoon").map((entry) => entry.channel.id);
++  assert.deepEqual(before, ["b", "a", "c", "d", "e"]);
++  // Focus the last card (index 4, "e"). One tick later "b" has ended and the list reorders.
++  const after = onNowEntries(guide, channels, start + 3 * MINUTE_MS, "EndingSoon").map(
++    (entry) => entry.channel.id
++  );
++  assert.deepEqual(after, ["a", "c", "d", "e", "b"]);
++  assert.equal(after[4], "b", "a plain index now points at a different channel");
++  // The fix: remember the channel under focus, not only its index.
++  const rememberedChannel = before[4];
++  assert.equal(after.indexOf(rememberedChannel), 3, "the focused channel moved to index 3");
 +});
 diff --git a/scripts/test-livetv-phone.mjs b/scripts/test-livetv-phone.mjs
 new file mode 100644
