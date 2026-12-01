@@ -22,18 +22,21 @@ const DEFAULTS = {
   homeLayout: "modern",
   continueWatchingCardStyle: "card",
   heroSectionEnabled: true,
+  heroDescriptionAutoScrollEnabled: false,
   discoverLocation: "in_search",
   heroCatalogKeys: [],
   posterLabelsEnabled: true,
   catalogAddonNameEnabled: true,
   catalogTypeSuffixEnabled: true,
   modernLandscapePostersEnabled: false,
+  alwaysShowLandscapeClearlogo: false,
   modernHeroFullScreenBackdropEnabled: false,
   classicFocusGradientEnabled: false,
   focusedPosterBackdropExpandEnabled: true,
   focusedPosterBackdropExpandDelaySeconds: 3,
   focusedPosterBackdropTrailerEnabled: false,
   focusedPosterBackdropTrailerMuted: true,
+  focusedPosterTrailerContinueInDetails: false,
   focusedPosterBackdropTrailerPlaybackTarget: "hero_media",
   posterCardWidthDp: 126,
   posterCardCornerRadiusDp: 12,
@@ -48,8 +51,10 @@ const DEFAULTS = {
   cardDepthCastEnabled: true,
   cardDepthTrailersEnabled: true,
   detailPageTrailerButtonEnabled: true,
+  trailerPlayInBackground: false,
   preferExternalMetaAddonDetail: true,
   blurUnwatchedEpisodes: false,
+  detailSeasonPostersEnabled: false,
   randomEpisodeEnabled: false,
   collapseSidebar: false,
   modernSidebar: false,
@@ -62,6 +67,7 @@ const DEFAULTS = {
   showUnairedNextUp: true,
   nextUpFromFurthestEpisode: true,
   continueWatchingSortMode: "default",
+  continueWatchingClickAction: "STREAM",
   homeImdbRatingsVisibility: "SHOW_ALL",
   detailImdbRatingsVisibility: "SHOW_ALL"
 };
@@ -82,6 +88,16 @@ function normalizeContinueWatchingSortMode(value) {
     normalized === "streamingstyle"
     ? "streaming_style"
     : "default";
+}
+
+const CONTINUE_WATCHING_CLICK_ACTIONS = ["STREAM", "DETAILS", "DETAILS_FOR_UPCOMING"];
+
+// Android ContinueWatchingClickAction: unknown values fall back to STREAM.
+export function normalizeContinueWatchingClickAction(value) {
+  const normalized = String(value || "")
+    .trim()
+    .toUpperCase();
+  return CONTINUE_WATCHING_CLICK_ACTIONS.includes(normalized) ? normalized : "STREAM";
 }
 
 function normalizeLayoutPreferences(value = {}) {
@@ -118,6 +134,11 @@ function normalizeLayoutPreferences(value = {}) {
       )
     ],
     modernLandscapePostersEnabled: Boolean(merged.modernLandscapePostersEnabled),
+    heroDescriptionAutoScrollEnabled: Boolean(merged.heroDescriptionAutoScrollEnabled),
+    continueWatchingClickAction: normalizeContinueWatchingClickAction(
+      merged.continueWatchingClickAction
+    ),
+    alwaysShowLandscapeClearlogo: Boolean(merged.alwaysShowLandscapeClearlogo),
     modernHeroFullScreenBackdropEnabled: Boolean(merged.modernHeroFullScreenBackdropEnabled),
     focusedPosterBackdropExpandEnabled: Boolean(merged.focusedPosterBackdropExpandEnabled),
     focusedPosterBackdropExpandDelaySeconds: Math.max(
@@ -126,11 +147,12 @@ function normalizeLayoutPreferences(value = {}) {
     ),
     focusedPosterBackdropTrailerEnabled: Boolean(merged.focusedPosterBackdropTrailerEnabled),
     focusedPosterBackdropTrailerMuted: merged.focusedPosterBackdropTrailerMuted !== false,
-    focusedPosterBackdropTrailerPlaybackTarget:
-      String(merged.focusedPosterBackdropTrailerPlaybackTarget || "hero_media").toLowerCase() ===
-      "expanded_card"
-        ? "expanded_card"
-        : "hero_media",
+    focusedPosterTrailerContinueInDetails: merged.focusedPosterTrailerContinueInDetails === true,
+    focusedPosterBackdropTrailerPlaybackTarget: ["expanded_card", "hero_media_no_expand"].includes(
+      String(merged.focusedPosterBackdropTrailerPlaybackTarget || "hero_media").toLowerCase()
+    )
+      ? String(merged.focusedPosterBackdropTrailerPlaybackTarget).toLowerCase()
+      : "hero_media",
     posterCardWidthDp: Math.max(72, Number(merged.posterCardWidthDp ?? 126) || 126),
     posterCardCornerRadiusDp: Number.isFinite(Number(merged.posterCardCornerRadiusDp ?? 12))
       ? Math.max(0, Number(merged.posterCardCornerRadiusDp ?? 12))
@@ -160,7 +182,9 @@ function normalizeLayoutPreferences(value = {}) {
     preferExternalMetaAddonDetail: merged.preferExternalMetaAddonDetail !== false,
     showFullReleaseDate: merged.showFullReleaseDate !== false,
     detailPageTrailerButtonEnabled: Boolean(merged.detailPageTrailerButtonEnabled),
+    trailerPlayInBackground: merged.trailerPlayInBackground === true,
     blurUnwatchedEpisodes: Boolean(merged.blurUnwatchedEpisodes),
+    detailSeasonPostersEnabled: merged.detailSeasonPostersEnabled === true,
     randomEpisodeEnabled: Boolean(merged.randomEpisodeEnabled),
     useEpisodeThumbnailsInCw: merged.useEpisodeThumbnailsInCw !== false,
     blurContinueWatchingNextUp: Boolean(merged.blurContinueWatchingNextUp),
@@ -195,31 +219,85 @@ const store = createProfileScopedStore({
   normalize: normalizeLayoutPreferences
 });
 
+// get() runs on every preference read; rewriting an unchanged root attribute
+// or CSS custom property invalidates card styles across Chromium.
+function setRootDataset(root, key, value) {
+  if (root.dataset[key] !== value) {
+    root.dataset[key] = value;
+  }
+}
+
+function setRootStyleProperty(root, name, value) {
+  if (root.style?.getPropertyValue?.(name) !== value) {
+    root.style?.setProperty?.(name, value);
+  }
+}
+
+let lastCardDepthRoot = null;
+let lastCardDepthSignature = "";
+
 function applyCardDepthPresentation(settings) {
   const root = globalThis?.document?.documentElement;
   if (!root) return;
-  root.dataset.cardDepth = settings.cardDepthEnabled ? "true" : "false";
-  root.dataset.cardDepthPosters = settings.cardDepthPostersEnabled !== false ? "true" : "false";
-  root.dataset.cardDepthContinueWatching =
-    settings.cardDepthContinueWatchingEnabled !== false ? "true" : "false";
-  root.dataset.cardDepthEpisodes =
-    settings.cardDepthEpisodeCardsEnabled !== false ? "true" : "false";
-  root.dataset.cardDepthCast = settings.cardDepthCastEnabled !== false ? "true" : "false";
-  root.dataset.cardDepthTrailers = settings.cardDepthTrailersEnabled !== false ? "true" : "false";
+  const cardDepthValue = settings.cardDepthEnabled ? "true" : "false";
+  const signature = [
+    cardDepthValue,
+    settings.cardDepthPostersEnabled !== false ? "1" : "0",
+    settings.cardDepthContinueWatchingEnabled !== false ? "1" : "0",
+    settings.cardDepthEpisodeCardsEnabled !== false ? "1" : "0",
+    settings.cardDepthCastEnabled !== false ? "1" : "0",
+    settings.cardDepthTrailersEnabled !== false ? "1" : "0",
+    settings.cardDepthEdgeStrength,
+    settings.cardDepthEdgeCoverage,
+    settings.cardDepthSheenStrength
+  ].join("|");
+  if (
+    lastCardDepthRoot === root &&
+    lastCardDepthSignature === signature &&
+    root.dataset?.cardDepth === cardDepthValue
+  ) {
+    return;
+  }
+  setRootDataset(root, "cardDepth", cardDepthValue);
+  setRootDataset(
+    root,
+    "cardDepthPosters",
+    settings.cardDepthPostersEnabled !== false ? "true" : "false"
+  );
+  setRootDataset(
+    root,
+    "cardDepthContinueWatching",
+    settings.cardDepthContinueWatchingEnabled !== false ? "true" : "false"
+  );
+  setRootDataset(
+    root,
+    "cardDepthEpisodes",
+    settings.cardDepthEpisodeCardsEnabled !== false ? "true" : "false"
+  );
+  setRootDataset(root, "cardDepthCast", settings.cardDepthCastEnabled !== false ? "true" : "false");
+  setRootDataset(
+    root,
+    "cardDepthTrailers",
+    settings.cardDepthTrailersEnabled !== false ? "true" : "false"
+  );
   const edgeStrength = settings.cardDepthEdgeStrength / 100;
   const edgeCoverage = settings.cardDepthEdgeCoverage / 100;
-  root.style.setProperty("--card-depth-edge", String(edgeStrength));
-  root.style.setProperty(
+  setRootStyleProperty(root, "--card-depth-edge", String(edgeStrength));
+  setRootStyleProperty(
+    root,
     "--card-depth-edge-side",
     String(edgeStrength * (0.33 + 0.67 * edgeCoverage))
   );
-  root.style.setProperty("--card-depth-edge-bottom", String(edgeStrength * edgeCoverage));
-  root.style.setProperty("--card-depth-sheen", String(settings.cardDepthSheenStrength / 100));
-  root.style.setProperty("--card-depth-coverage", String(settings.cardDepthEdgeCoverage / 100));
-  root.style.setProperty(
+  setRootStyleProperty(root, "--card-depth-edge-bottom", String(edgeStrength * edgeCoverage));
+  setRootStyleProperty(root, "--card-depth-sheen", String(settings.cardDepthSheenStrength / 100));
+  setRootStyleProperty(root, "--card-depth-coverage", String(settings.cardDepthEdgeCoverage / 100));
+  setRootStyleProperty(
+    root,
     "--card-depth-coverage-size",
     `${12 + Math.round((18 * settings.cardDepthEdgeCoverage) / 100)}px`
   );
+  lastCardDepthRoot = root;
+  lastCardDepthSignature = signature;
 }
 
 export const LayoutPreferences = {

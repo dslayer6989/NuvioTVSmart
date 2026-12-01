@@ -187,7 +187,11 @@ import {
   uniqueNonEmptyValues
 } from "./homeUtils.js";
 
-import { resolveYoutubeId, buildYoutubeEmbedUrl } from "./homeScreenHelpers-05-normalize-collection-folder-item.js";
+import {
+  resolveYoutubeId,
+  buildYoutubeEmbedUrl,
+  homeTrailerCaptionOptions
+} from "./homeScreenHelpers-05-normalize-collection-folder-item.js";
 import { parseRuntimeMinutes } from "./homeScreenHelpers-04-animate-hero-logo-swap.js";
 
 export function resolveTrailerSource(meta = {}) {
@@ -195,7 +199,7 @@ export function resolveTrailerSource(meta = {}) {
   for (const entry of trailerCandidates) {
     const ytId = resolveYoutubeId(entry?.ytId || entry?.youtubeId || entry?.source || entry?.url || entry?.link || "");
     if (ytId) {
-      const embedUrl = buildYoutubeEmbedUrl(ytId);
+      const embedUrl = buildYoutubeEmbedUrl(ytId, homeTrailerCaptionOptions());
       if (!embedUrl) {
         continue;
       }
@@ -210,7 +214,7 @@ export function resolveTrailerSource(meta = {}) {
   if (!fallbackId) {
     return null;
   }
-  const fallbackEmbedUrl = buildYoutubeEmbedUrl(fallbackId);
+  const fallbackEmbedUrl = buildYoutubeEmbedUrl(fallbackId, homeTrailerCaptionOptions());
   if (!fallbackEmbedUrl) {
     return null;
   }
@@ -227,7 +231,7 @@ export function applyTrailerAudioPreferences(source, prefs = {}) {
   }
   const muted = Boolean(prefs.focusedPosterBackdropTrailerMuted);
   if (source.kind === "youtube") {
-    const embedUrl = buildYoutubeEmbedUrl(source.ytId, { muted });
+    const embedUrl = buildYoutubeEmbedUrl(source.ytId, { muted, ...homeTrailerCaptionOptions() });
     if (!embedUrl) {
       return null;
     }
@@ -274,7 +278,8 @@ export async function fetchModernHeroTmdbEnrichment(hero = {}, itemType = "movie
       TmdbMetadataService.fetchEnrichment({
         tmdbId,
         contentType: itemType,
-        language: settings.language
+        language: settings.language,
+        includeCredits: false
       }),
       2200,
       null
@@ -347,20 +352,15 @@ export function isCompletedForContinueWatching(item = {}) {
 }
 
 export function isInProgressForContinueWatching(item = {}) {
-  const fraction = progressFractionForContinueWatching(item);
-  return fraction >= CW_PROGRESS_START_THRESHOLD && fraction < watchProgressCompletedThreshold(item);
-}
-
-export function shouldTreatAsInProgressForContinueWatching(item = {}) {
-  if (isInProgressForContinueWatching(item)) {
-    return true;
-  }
   if (isCompletedForContinueWatching(item)) {
     return false;
   }
-  const hasStartedPlayback = Number(item.positionMs || 0) > 0 || Number(item.progressPercent || 0) > 0;
-  const source = String(item.source || "").toLowerCase();
-  return hasStartedPlayback && source !== "trakt_history" && source !== "trakt_show_progress";
+  // Android/mobile rule: any saved progress counts, with no 2% start threshold.
+  return Number(item.positionMs || 0) > 0 || Number(item.progressPercent || 0) > 0;
+}
+
+export function shouldTreatAsInProgressForContinueWatching(item = {}) {
+  return isInProgressForContinueWatching(item);
 }
 
 export function episodeKey(season, episode) {

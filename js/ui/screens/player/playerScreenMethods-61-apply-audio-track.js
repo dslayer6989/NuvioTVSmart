@@ -1,5 +1,6 @@
 /* eslint-disable no-unused-vars */
 import * as internals from "./playerScreenContext.js";
+import { applyTizenConvertibleAudioTrack } from "./tizenDtsAudioEntries.js";
 
 export function createPlayerScreenMethods61() {
   const {
@@ -28,6 +29,7 @@ export function createPlayerScreenMethods61() {
         this.failedAutomaticAudioFallbackEntryId = "";
       }
       if (rememberSelection) {
+        this.userAudioTrackSelected = true;
         this.startupAudioFallbackApplied = false;
       }
       if (
@@ -40,6 +42,8 @@ export function createPlayerScreenMethods61() {
       }
 
       if (Number.isFinite(selectedEntry.avplayAudioTrackIndex)) {
+        // A supported AVPlay track replaces a pending Tizen DTS/TrueHD conversion.
+        PlayerController.stopTizenDtsAudioTranscode?.();
         const applied =
           typeof PlayerController.setAvPlayAudioTrack === "function"
             ? PlayerController.setAvPlayAudioTrack(selectedEntry.avplayAudioTrackIndex)
@@ -110,7 +114,14 @@ export function createPlayerScreenMethods61() {
       if (Number.isFinite(selectedEntry.embeddedAudioTrackIndex)) {
         const embeddedTrack = this.getEmbeddedAudioTrackByEmbeddedIndex(selectedEntry.embeddedAudioTrackIndex);
         let applied = false;
-        if (Environment.isTizen() && typeof PlayerController.isUsingAvPlay === "function" && PlayerController.isUsingAvPlay()) {
+        if (
+          Environment.isTizen() &&
+          PlayerController.isUsingAvPlay?.() &&
+          (selectedEntry.canTryAudioConversion || PlayerController.tizenDtsAudioState)
+        ) {
+          applied = applyTizenConvertibleAudioTrack(this, selectedEntry, { rememberSelection });
+          if (applied) return;
+        } else if (Environment.isTizen() && typeof PlayerController.isUsingAvPlay === "function" && PlayerController.isUsingAvPlay()) {
           const nativeTrackIndex = Number(embeddedTrack?.nativeTrackIndex);
           applied =
             typeof PlayerController.setAvPlayAudioTrack === "function" && Number.isFinite(nativeTrackIndex)
@@ -120,15 +131,20 @@ export function createPlayerScreenMethods61() {
           const nativeTrackIndex = Number(embeddedTrack?.nativeTrackIndex);
           const targetTrackIndex =
             Number.isFinite(nativeTrackIndex) && nativeTrackIndex >= 0 ? nativeTrackIndex : selectedEntry.embeddedAudioTrackIndex;
-          this.pendingWebOsAudioSelection = {
-            selectionKind: "embedded",
-            targetTrackIndex,
-            selectedTrackIndex: selectedEntry.embeddedAudioTrackIndex,
-            entryId: selectedEntry.id || "",
-            automaticFallback: Boolean(automaticFallback),
-            rememberSelection: Boolean(rememberSelection),
-            trackPreference: this.getAudioTrackPreference(selectedEntry)
-          };
+          // Only webOS confirms (and clears) a pending selection through its track
+          // events. Elsewhere, e.g. a desktop browser, a pending entry would hold the
+          // startup audio gate closed forever and playback never starts.
+          if (Environment.isWebOS()) {
+            this.pendingWebOsAudioSelection = {
+              selectionKind: "embedded",
+              targetTrackIndex,
+              selectedTrackIndex: selectedEntry.embeddedAudioTrackIndex,
+              entryId: selectedEntry.id || "",
+              automaticFallback: Boolean(automaticFallback),
+              rememberSelection: Boolean(rememberSelection),
+              trackPreference: this.getAudioTrackPreference(selectedEntry)
+            };
+          }
           applied =
             Environment.isWebOS() && (selectedEntry.canTryAudioConversion || PlayerController.webOsDtsAudioState)
               ? PlayerController.setWebOsAudioTrackWithDtsConversion(
@@ -321,12 +337,13 @@ export function createPlayerScreenMethods61() {
                   const pending = this.isAudioEntryPending(entry);
                   const conversionFailed =
                     entry.canTryAudioConversion &&
-                    PlayerController.hasWebOsDtsAudioConversionFailed?.(
+                    (PlayerController.hasWebOsDtsAudioConversionFailed?.(
                       entry.track,
                       Number.isFinite(Number(entry.track?.nativeTrackIndex))
                         ? Number(entry.track.nativeTrackIndex)
                         : (entry.embeddedAudioTrackIndex ?? entry.audioTrackIndex)
-                    );
+                    ) ||
+                      PlayerController.hasTizenDtsAudioConversionFailed?.(entry.embeddedAudioTrackIndex));
                   const unsupportedText = entry.canTryAudioConversion
                     ? t(
                         "player_audio_conversion_warning",
@@ -337,12 +354,15 @@ export function createPlayerScreenMethods61() {
                       ? t("player_audio_tizen_dash_unsupported", {}, "Changing DASH audio tracks is not supported on this TV.")
                       : t("player.audio.unsupportedCodec", {}, "Codec not supported by this device");
                   const label = disabled ? `${entry.label || ""} · ${t("player.audio.unsupported", {}, "Unsupported")}` : entry.label || "";
-                  const secondary =
-                    disabled || conversionFailed ? [entry.secondary, unsupportedText].filter(Boolean).join(" · ") : entry.secondary || "";
+                  const metadataText =
+                    disabled || conversionFailed
+                      ? [entry.metadata || entry.secondary, unsupportedText].filter(Boolean).join(" · ")
+                      : entry.metadata || entry.secondary || "";
                   return `
-                  <div class="player-dialog-item focusable${selected ? " selected" : ""}${focused ? " focused" : ""}${disabled ? " disabled" : ""}${pending ? " pending" : ""}" data-audio-column="tracks" data-audio-index="${index}" aria-disabled="${disabled ? "true" : "false"}" aria-busy="${pending ? "true" : "false"}">
+                  <div class="player-dialog-item focusable${selected ? " selected" : ""}${focused ? " focused" : ""}${disabled ? " disabled" : ""}${pending ? " pending" : ""}${entry.languageText ? " has-language" : ""}" role="radio" aria-checked="${selected ? "true" : "false"}" data-audio-column="tracks" data-audio-index="${index}" aria-disabled="${disabled ? "true" : "false"}" aria-busy="${pending ? "true" : "false"}">
                     <div class="player-dialog-item-main">${escapeHtml(label)}</div>
-                    <div class="player-dialog-item-sub">${escapeHtml(secondary)}</div>
+                    ${entry.languageText ? `<div class="player-dialog-item-language">${escapeHtml(entry.languageText)}</div>` : ""}
+                    <div class="player-dialog-item-sub">${escapeHtml(metadataText)}</div>
                     <div class="player-dialog-item-check">${pending ? "&#8230;" : selected ? "&#10003;" : ""}</div>
                   </div>
                 `;

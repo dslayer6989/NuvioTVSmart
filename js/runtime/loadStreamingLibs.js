@@ -3,7 +3,7 @@ const STREAMING_LIBS = [
     id: "hls",
     sources: [
       "assets/libs/hls.min.js",
-      "https://cdn.jsdelivr.net/npm/hls.js@1.7.3/dist/hls.min.js"
+      "https://cdn.jsdelivr.net/npm/hls.js@1.7.4/dist/hls.min.js"
     ],
     isLoaded: () => Boolean(globalThis.Hls)
   },
@@ -11,7 +11,7 @@ const STREAMING_LIBS = [
     id: "dash",
     sources: [
       "assets/libs/dash.all.min.js",
-      "https://cdn.jsdelivr.net/npm/dashjs@5.2.1/dist/legacy/umd/dash.all.min.js"
+      "https://cdn.jsdelivr.net/npm/dashjs@5.3.0/dist/legacy/umd/dash.all.min.js"
     ],
     isLoaded: () => Boolean(globalThis.dashjs)
   }
@@ -83,14 +83,22 @@ export function warmStreamingLibs(options = {}) {
     return;
   }
   streamingLibsWarmupScheduled = true;
-  const delayMs = Math.max(0, Number(options?.delayMs || 1200));
+  const requestedDelay = options?.delayMs ?? 1200;
+  const parsedDelay = Number(requestedDelay);
+  const delayMs = Number.isFinite(parsedDelay) ? Math.max(0, parsedDelay) : 1200;
   const startWarmup = () => {
     streamingLibsWarmupScheduled = false;
     void loadStreamingLibs();
   };
-  if (typeof globalThis.requestIdleCallback === "function") {
-    globalThis.requestIdleCallback(startWarmup, { timeout: Math.max(2000, delayMs + 1200) });
-    return;
-  }
-  setTimeout(startWarmup, delayMs);
+  setTimeout(() => {
+    if (STREAMING_LIBS.every((entry) => entry.isLoaded())) {
+      streamingLibsWarmupScheduled = false;
+      return;
+    }
+    if (typeof globalThis.requestIdleCallback === "function") {
+      globalThis.requestIdleCallback(startWarmup, { timeout: 2000 });
+      return;
+    }
+    startWarmup();
+  }, delayMs);
 }

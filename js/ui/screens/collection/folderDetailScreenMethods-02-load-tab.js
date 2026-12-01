@@ -17,7 +17,11 @@ export function createFolderDetailScreenMethods02() {
       if (!background) {
         this.tabs[tabIndex] = { ...tab, loading: true, error: "" };
         this.rebuildAllTab();
-        this.render();
+        if (append) {
+          this.scheduleRender();
+        } else {
+          this.render();
+        }
       }
       try {
         const nextPage = append ? Math.max(1, Number(tab.page || 1) + 1) : 1;
@@ -69,7 +73,7 @@ export function createFolderDetailScreenMethods02() {
       }
       this.rebuildAllTab();
       const refreshWatchedPromise = background ? null : this.refreshWatchedTitleIds();
-      if (background) {
+      if (background || append) {
         this.scheduleRender();
       } else {
         this.render();
@@ -78,7 +82,7 @@ export function createFolderDetailScreenMethods02() {
         if (token !== this.folderLoadToken || Router.getCurrent() !== "folderDetail") {
           return;
         }
-        if (background) {
+        if (background || append) {
           this.scheduleRender();
         } else {
           this.render();
@@ -136,12 +140,14 @@ export function createFolderDetailScreenMethods02() {
       target.classList.add("focused");
       target.focus();
       if (String(target.dataset.action || "") === "openDetail") {
+        const posterNode = target.querySelector(".seeall-card-poster-image");
+        const posterSrc = target.dataset.posterSrc || posterNode?.dataset.artworkSrc || posterNode?.getAttribute("src") || "";
         const item = normalizeItem({
           id: target.dataset.itemId || "",
           type: target.dataset.itemType || "movie",
           name: target.dataset.itemTitle || "Untitled",
-          poster: target.querySelector(".seeall-card-poster-image")?.getAttribute("src") || "",
-          background: target.dataset.backdropSrc || target.querySelector(".seeall-card-poster-image")?.getAttribute("src") || "",
+          poster: posterSrc,
+          background: target.dataset.backdropSrc || posterSrc,
           logo: target.dataset.logoSrc || "",
           releaseInfo: target.dataset.releaseInfo || "",
           description: target.dataset.description || ""
@@ -162,15 +168,23 @@ export function createFolderDetailScreenMethods02() {
           rowTrack.scrollLeft = right - rowTrack.clientWidth + 40;
         }
       }
-      if (shell && (target.closest(".seeall-grid") || target.closest(".folder-detail-rows"))) {
-        const top = target.offsetTop;
-        const bottom = top + target.offsetHeight;
-        if (top < shell.scrollTop + 100) {
-          shell.scrollTop = Math.max(0, top - 100);
-        } else if (bottom > shell.scrollTop + shell.clientHeight - 100) {
-          shell.scrollTop = bottom - shell.clientHeight + 100;
+      const focusOnTab = target.closest(".folder-detail-tab");
+      if (shell && (focusOnTab || target.closest(".seeall-grid") || target.closest(".folder-detail-rows"))) {
+        // Android TV keeps the folder header and tab bar fully visible: the first
+        // row and the tabs snap to the top instead of using the 100px scroll margin.
+        if (focusOnTab || Number(target.dataset.navRow) === 0) {
+          shell.scrollTop = 0;
+          this.savedScrollTop = 0;
+        } else {
+          const top = target.offsetTop;
+          const bottom = top + target.offsetHeight;
+          if (top < shell.scrollTop + 100) {
+            shell.scrollTop = Math.max(0, top - 100);
+          } else if (bottom > shell.scrollTop + shell.clientHeight - 100) {
+            shell.scrollTop = bottom - shell.clientHeight + 100;
+          }
+          this.savedScrollTop = shell.scrollTop;
         }
-        this.savedScrollTop = shell.scrollTop;
       }
       this.lastFocusedKey = String(target.dataset.focusKey || this.lastFocusedKey || "");
       return true;
@@ -246,9 +260,10 @@ export function createFolderDetailScreenMethods02() {
         }
         return;
       }
+      const escapedKey = this.lastFocusedKey ? String(this.lastFocusedKey).replace(/["\\]/g, "\\$&") : "";
       const target =
         this.findRestoredFocusedItem() ||
-        (this.lastFocusedKey ? this.container?.querySelector(`.focusable[data-focus-key="${this.lastFocusedKey}"]`) : null) ||
+        (escapedKey ? this.container?.querySelector(`.focusable[data-focus-key="${escapedKey}"]`) : null) ||
         this.container?.querySelector(".folder-detail-tab.focusable") ||
         this.container?.querySelector(".seeall-card.focusable") ||
         null;

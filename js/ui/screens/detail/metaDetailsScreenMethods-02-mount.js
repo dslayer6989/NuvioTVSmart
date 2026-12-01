@@ -19,6 +19,15 @@ export function createMetaDetailsScreenMethods02() {
       this.shuffleVisit = nextShuffleVisit();
       this.shuffleDialog?.destroy();
       this.shuffleDialog = null;
+      this.commentOverlayDialog?.destroy();
+      this.commentOverlayDialog = null;
+      this.commentOverlay = null;
+      this.activeRatingDialog?.close?.();
+      this.activeRatingDialog = null;
+      if (this.detailMessageTimer) {
+        clearTimeout(this.detailMessageTimer);
+        this.detailMessageTimer = null;
+      }
       this.params = params;
       this.isBackNavigation = Boolean(navigationContext?.isBackNavigation);
       this.pendingEpisodeSelection = null;
@@ -64,9 +73,14 @@ export function createMetaDetailsScreenMethods02() {
       this.isTrailerPlaying = false;
       this.trailerPlaybackMode = null;
       this.trailerVisualReady = false;
+      this.trailerUnmuteFallbackTimer = null;
       this.trailerHasAutoplayed = false;
       this.trailerMuted = false;
       this.trailerSubtitlesEnabled = false;
+      this.trailerHandoff =
+        !this.isBackNavigation && params?.trailerHandoff && typeof params.trailerHandoff === "object" ? { ...params.trailerHandoff } : null;
+      this.trailerPendingSeekSeconds = 0;
+      this.trailerPendingRevealSeekSeconds = 0;
       this.trailerMediaListeners = [];
       this.trailerUiRefs = null;
       this.trailerProgressTimer = null;
@@ -112,6 +126,8 @@ export function createMetaDetailsScreenMethods02() {
         this.isLoadingDetail = false;
         this.render(this.meta, this.pendingFocusRestore);
         const refreshToken = this.detailLoadToken;
+        // Unlike Android's retained ViewModel, leaving Detail cancels its jobs.
+        if (!this.detailEnrichmentComplete) this.loadDetailEnrichments(this.meta, refreshToken);
         void this.refreshLibraryMembership(refreshToken);
         void this.refreshEpisodePlaybackState()
           .then(() => {

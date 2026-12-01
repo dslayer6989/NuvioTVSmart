@@ -49,6 +49,11 @@
   display: none;
 }
 
+body:not(.performance-constrained) .settings-theme-row {
+  will-change: scroll-position;
+  transform: translateZ(0);
+}
+
 .settings-theme-card {
   flex: 0 0 192px;
   width: 192px;
@@ -235,7 +240,7 @@
   height: 100%;
   border-radius: 18px;
   border: 1px solid rgba(255, 255, 255, 0.16);
-  background: rgb(var(--bg-elevated-rgb) / 0.35);
+  background: rgba(var(--bg-elevated-rgb-legacy), 0.35);
   padding: 20px;
   display: flex;
   flex-direction: column;
@@ -253,6 +258,18 @@
 
 .settings-trakt-scroll-area::-webkit-scrollbar {
   display: none;
+}
+
+body:not(.performance-constrained) .settings-trakt-scroll-area {
+  will-change: scroll-position;
+  transform: translateZ(0);
+  contain: layout style;
+}
+
+.settings-tracking-panel > .settings-trakt-scroll-area > .settings-trakt-card {
+  height: auto;
+  max-height: none;
+  flex: 0 0 auto;
 }
 
 .settings-trakt-scroll-frame {

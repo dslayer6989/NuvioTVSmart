@@ -45,6 +45,10 @@ async function setup() {
       export { TmdbService, fetchTmdbJson } from './js/core/tmdb/tmdbService.js';
       export { TmdbMetadataService, resolveTmdbCredits } from './js/core/tmdb/tmdbMetadataService.js';
       export { createMetaDetailsScreenMethods06 } from './js/ui/screens/detail/metaDetailsScreenMethods-06-enrich-meta.js';
+      export { createMetaDetailsScreenMethods07 } from './js/ui/screens/detail/metaDetailsScreenMethods-07-merge-stream-items.js';
+      export { createMetaDetailsScreenMethods01 } from './js/ui/screens/detail/metaDetailsScreenMethods-01-get-route-state-key.js';
+      export { createMetaDetailsScreenMethods02 } from './js/ui/screens/detail/metaDetailsScreenMethods-02-mount.js';
+      export { createMetaDetailsScreenMethods05 } from './js/ui/screens/detail/metaDetailsScreenMethods-05-resolve-initial-selected-season.js';
       export { createMetaDetailsScreenMethods03 } from './js/ui/screens/detail/metaDetailsScreenMethods-03-load-detail.js';
     `
     },
@@ -56,13 +60,25 @@ async function setup() {
       {
         name: "fixtures",
         setup(b) {
+          b.onLoad({ filter: /detailEpisodeShuffle\.js$/ }, () => ({
+            contents:
+              "export const detailShuffleSettings = () => ({}); export const canShuffleDetailEpisodes = () => false; export const selectDetailShuffle = () => null; export const detailShuffleResume = () => null;",
+            loader: "js"
+          }));
           b.onLoad(
             {
               filter: /(?:config|tmdbSettingsStore|pluginServiceClient)\.js$|platform\/index\.js$/
             },
             ({ path }) => {
               const contents = path.endsWith("config.js")
-                ? 'export const TMDB_API_KEY = "fixture-key";'
+                ? `export const TMDB_API_KEY = "fixture-key";
+export const TRAILER_API_URL = "";
+export const AVATAR_PUBLIC_BASE_URL = "";
+export const DEVICE_LOGIN_WEB_BASE_URL = "";
+export const SUPABASE_ANON_KEY = "";
+export const SUPABASE_FALLBACK_URL = "";
+export const SUPABASE_URL = "";
+export const TV_LOGIN_WEB_BASE_URL = "";`
                 : path.endsWith("tmdbSettingsStore.js")
                   ? "export const { TmdbSettingsStore, normalizeTmdbLanguageCode } = fixtures;"
                   : path.endsWith("pluginServiceClient.js")
@@ -72,7 +88,7 @@ async function setup() {
             }
           );
           b.onLoad(
-            { filter: /metaDetailsScreenMethods-(?:03|06)-[^/]+\.js$/ },
+            { filter: /metaDetailsScreenMethods-(?:01|02|03|05|06|07)-[^/]+\.js$/ },
             async ({ path }) => ({
               contents: (await readFile(path, "utf8")).replace(
                 /^import \* as internals from [^;]+;/m,
@@ -87,6 +103,7 @@ async function setup() {
   });
   const context = vm.createContext({
     fixtures,
+    document: { getElementById: () => ({ querySelector: () => null }) },
     URL,
     AbortController,
     console: { warn: (...args) => warnings.push(args) },
@@ -225,6 +242,20 @@ test("series use aggregate cast/crew, movies retain standard credits, including 
   assert.ok(!calls.at(-1).url.includes("aggregate_credits"));
 });
 
+test("callers that never show people skip the credits request and its mapping", async () => {
+  const { TmdbMetadataService, fixtures, calls } = await setup();
+  fixtures.settings.language = "fr";
+  fixtures.respond = async (url) => (url.pathname.endsWith("/videos") ? { results: [] } : tvData());
+  const hero = await TmdbMetadataService.fetchEnrichment({
+    tmdbId: "7",
+    contentType: "series",
+    includeCredits: false
+  });
+  assert.equal(hero.credits, null);
+  assert.ok(calls.length > 0);
+  assert.ok(calls.every((call) => !call.url.includes("credits")));
+});
+
 test("metadata uses packaged webOS transport with direct fallback; Tizen/browser use bounded fetch", async () => {
   const api = await setup();
   api.fixtures.webos = true;
@@ -256,7 +287,13 @@ test("season failures are isolated and concurrency is limited to four like Andro
     peak = Math.max(peak, active);
     await Promise.resolve();
     active--;
-    if (url.pathname.endsWith("/2")) throw Error("offline");
+    if (url.pathname.endsWith("/2")) {
+      return {
+        get episodes() {
+          throw Error("offline");
+        }
+      };
+    }
     return { episodes: [{ episode_number: 1, name: url.pathname.split("/").at(-1) }] };
   };
   const episodes = await TmdbMetadataService.fetchEpisodeEnrichment({
@@ -371,14 +408,75 @@ test("special episodes and per-field opt-outs preserve addon data", async () => 
   assert.equal(disabled.videos, meta.videos);
 });
 
-async function loadScreen(api, enrichment, extractCast = () => ["cast"]) {
-  const meta = { id: "7", type: "series", name: "Original", videos: [] };
+test("season posters load with episodes off without applying episode fields", async () => {
+  const api = await setup();
+  const meta = {
+    id: "7",
+    type: "series",
+    name: "Addon",
+    videos: [{ season: 1, episode: 1, title: "Addon title" }]
+  };
+  Object.assign(api.fixtures.settings, { useEpisodes: false, useSeasonPosters: true });
+  api.fixtures.respond = async (url) =>
+    url.pathname.endsWith("/season/1")
+      ? { poster_path: "/season1.jpg", episodes: [{ episode_number: 1, name: "TMDB title" }] }
+      : tvData();
+
+  const result = await api
+    .createMetaDetailsScreenMethods06()
+    .enrichMeta.call({ params: { itemId: "7", itemType: "series" } }, meta);
+
+  assert.equal(result.videos[0].title, "Addon title");
+  assert.equal(api.TmdbMetadataService.seasonPoster("7", 1), "https://image.tmdb.org/t/p/w500/season1.jpg");
+});
+
+test("season posters are fetched and cached while Episodes is off, like Android TV", async () => {
+  const api = await setup();
+  const { TmdbMetadataService, fixtures, calls } = api;
+  fixtures.settings.useEpisodes = false;
+  fixtures.settings.useSeasonPosters = true;
+  fixtures.respond = async () => ({
+    poster_path: "/season1.jpg",
+    episodes: [{ episode_number: 1, name: "Pilot", overview: "Plot" }]
+  });
+  const episodes = await TmdbMetadataService.fetchEpisodeEnrichment({
+    tmdbId: "1000",
+    seasonNumbers: [1]
+  });
+  assert.equal(calls.length, 1);
+  assert.equal(episodes.size, 0);
+  assert.equal(
+    TmdbMetadataService.seasonPoster("1000", 1),
+    "https://image.tmdb.org/t/p/w500/season1.jpg"
+  );
+
+  fixtures.settings.useSeasonPosters = false;
+  await TmdbMetadataService.fetchEpisodeEnrichment({ tmdbId: "1001", seasonNumbers: [1] });
+  assert.equal(calls.length, 1);
+  assert.equal(TmdbMetadataService.seasonPoster("1001", 1), "");
+});
+
+async function loadScreen(
+  api,
+  enrichment,
+  extractCast = () => ["cast"],
+  progressPromise = null,
+  onScreen = () => {}
+) {
+  const meta = {
+    id: "7",
+    type: api.fixtures.contentType || "series",
+    name: "Original",
+    videos: api.fixtures.videos || []
+  };
   Object.assign(api.fixtures, {
     metaRepository: { getMetaFromAllAddons: async () => ({ status: "success", data: meta }) },
     savedLibraryRepository: { isSaved: async () => false },
     watchProgressRepository: { getResumeByContentId: async () => null },
     watchedItemsRepository: { isWatched: async () => false, getAll: async () => [] },
-    getDetailAllProgressPromise: async () => api.fixtures.progressItems || [],
+    getDetailAllProgressPromise: async () => progressPromise || api.fixtures.progressItems || [],
+    mdbListRepository: api.fixtures.mdbListRepository || { getRatingsForMeta: async () => null },
+    metaWithRouteExternalIds: (meta) => meta,
     isDetailTitleWatched: async () => false,
     buildResumeContentIds: () => [],
     buildDetailContentReference: () => ({}),
@@ -392,8 +490,9 @@ async function loadScreen(api, enrichment, extractCast = () => ["cast"]) {
     mergeSeasonRatings: () => ({})
   });
   const screen = {
+    ...api.createMetaDetailsScreenMethods03(),
     detailLoadToken: 1,
-    params: { itemId: "7", itemType: "series" },
+    params: { itemId: "7", itemType: meta.type },
     updates: [],
     resolveCanonicalDetailItemId: async (id) => id,
     enrichMeta: () => enrichment.promise,
@@ -406,17 +505,23 @@ async function loadScreen(api, enrichment, extractCast = () => ["cast"]) {
     buildEpisodeState(...args) {
       this.episodeState = args;
     },
+    getLatestSeriesProgress(progress) {
+      return progress;
+    },
     computeNextEpisodeToWatch() {},
     resolveInitialSelectedSeason() {},
     refreshLibraryMembership() {},
     maybeAutoOpenContinueWatchingStream() {},
     maybePlayOnLoad() {},
     refreshTrailerSource() {},
+    refreshRatingSource() {},
     loadTraktComments() {},
     fetchMoreLikeThis: async () => [],
     loadMdbListRatings() {},
-    fetchSeriesRatingsBySeason: async () => ({})
+    fetchMovieCollection: async () => ({ items: [], name: "" }),
+    fetchSeriesRatingsBySeason: api.fixtures.fetchSeriesRatingsBySeason || (async () => ({}))
   };
+  onScreen(screen);
   await api.createMetaDetailsScreenMethods03().loadDetail.call(screen);
   await flush();
   return screen;
@@ -467,4 +572,163 @@ test("late metadata rebuilds episode state from current progress and watched ite
   await flush();
   assert.equal(screen.episodeState[1], watched);
   assert.deepEqual(screen.episodeState[0], progress);
+});
+
+test("ratings start and finish while remote progress remains pending; stale metadata cannot start them", async () => {
+  for (const stale of [false, true]) {
+    const api = await setup(),
+      progress = deferred(),
+      enrichment = deferred();
+    let ratingsLoaded = false,
+      episodeRatingsLoaded = false,
+      screen;
+    api.fixtures.videos = [{ season: 1, episode: 1 }];
+    api.fixtures.fetchSeriesRatingsBySeason = async (_meta, episodes) => {
+      assert.equal(episodes.length, 1);
+      episodeRatingsLoaded = true;
+      return {};
+    };
+    api.fixtures.mdbListRepository = {
+      getRatingsForMeta: async (meta) => {
+        assert.equal(meta.id, "7");
+        ratingsLoaded = true;
+        return { ratings: { imdb: 8 } };
+      }
+    };
+    const loading = loadScreen(
+      api,
+      enrichment,
+      () => ["cast"],
+      progress.promise,
+      (value) => {
+        screen = value;
+        if (stale) queueMicrotask(() => screen.detailLoadToken++);
+      }
+    );
+    await flush();
+    assert.equal(ratingsLoaded, !stale);
+    assert.equal(episodeRatingsLoaded, !stale);
+    assert.equal(screen.initial, undefined, "remote progress is still pending");
+    progress.resolve([]);
+    await loading;
+  }
+});
+
+test("prefetched ratings are reused, stale completions are ignored, and enriched IDs remain a fallback", async () => {
+  const api = await setup();
+  let requests = 0;
+  api.fixtures.metaWithRouteExternalIds = (meta) => meta;
+  api.fixtures.mdbListRepository = {
+    getRatingsForMeta: async () => {
+      requests++;
+      return { ratings: { imdb: 9 }, hasImdbRating: true };
+    }
+  };
+  const screen = {
+    detailLoadToken: 1,
+    params: { itemId: "7", itemType: "series" },
+    meta: { name: "Fresh" },
+    updateRenderedDetailSections() {}
+  };
+  const load = api.createMetaDetailsScreenMethods07().loadMdbListRatings;
+  await load.call(screen, {}, 1, Promise.resolve({ ratings: { imdb: 8 }, hasImdbRating: true }));
+  assert.equal(requests, 0);
+  assert.equal(screen.meta.mdbListRatings.imdb, 8);
+  assert.equal(screen.meta.name, "Fresh");
+  await load.call(screen, {}, 1, Promise.resolve(null));
+  assert.equal(requests, 1);
+  const pending = deferred();
+  const stale = load.call(screen, {}, 1, pending.promise);
+  screen.detailLoadToken++;
+  pending.resolve({ ratings: { imdb: 1 } });
+  await stale;
+  assert.equal(screen.meta.mdbListRatings.imdb, 9);
+  assert.equal(requests, 1);
+});
+
+test("Continue Watching Back resumes interrupted enrichment and preserves the detail snapshot", async () => {
+  for (const [contentType, leaveAgain] of [
+    ["series", false],
+    ["series", true],
+    ["movie", false],
+    ["movie", true]
+  ]) {
+    const api = await setup(),
+      enrichment = deferred();
+    Object.assign(api.fixtures, {
+      contentType,
+      videos: contentType === "series" ? [{ id: "7:1:1", season: 1, episode: 1 }] : [],
+      Router: { getCurrent: () => "detail" },
+      ScreenUtils: { show() {} },
+      hasMdbListRatings: () => true,
+      captureHorizontalScrollMap: () => ({ cast: 240 })
+    });
+    let snapshot,
+      enrichmentCalls = 0;
+    const screen = await loadScreen(
+      api,
+      enrichment,
+      (meta) => [{ name: "Actor", photo: meta.credits ? "https://example.com/actor.jpg" : "" }],
+      null,
+      (screen) => {
+        Object.assign(
+          screen,
+          api.createMetaDetailsScreenMethods01(),
+          api.createMetaDetailsScreenMethods02(),
+          {
+            maybeAutoOpenContinueWatchingStream:
+              api.createMetaDetailsScreenMethods05().maybeAutoOpenContinueWatchingStream,
+            findContinueWatchingEpisodeTarget:
+              api.createMetaDetailsScreenMethods05().findContinueWatchingEpisodeTarget,
+            container: { querySelector: () => ({ scrollTop: 120 }) },
+            captureDetailFocus: () => ({ rail: "cast", index: 2 }),
+            stopTrailerPlayback() {},
+            cancelTraktCommentsRequest() {},
+            bindTrailerProxyMessaging() {},
+            refreshEpisodePlaybackState: async () => {},
+            navigateToStreamScreenForMovie() {
+              snapshot = this.captureRouteState();
+              this.detailLoadToken++;
+            },
+            navigateToStreamScreenForEpisode() {
+              this.navigateToStreamScreenForMovie();
+            },
+            enrichMeta() {
+              enrichmentCalls++;
+              return enrichment.promise;
+            }
+          }
+        );
+        screen.params.autoOpenContinueWatching = true;
+      }
+    );
+    assert.equal(snapshot.detailEnrichmentComplete, false);
+    assert.equal(snapshot.castItems[0].photo, "");
+    snapshot.selectedSeason = 3;
+    await screen.mount(screen.params, { isBackNavigation: true, restoredState: snapshot });
+    assert.equal(enrichmentCalls, 1);
+    assert.equal(screen.initial.name, "Original");
+    assert.deepEqual(plain(screen.pendingFocusRestore), { rail: "cast", index: 2 });
+    assert.equal(screen.restoredContentScrollTop, 120);
+    assert.equal(screen.restoredTrackScrollLeftByKey.cast, 240);
+    if (leaveAgain) screen.detailLoadToken++;
+    enrichment.resolve({
+      id: "7",
+      type: contentType,
+      name: "Enriched",
+      videos: [],
+      credits: { cast: [] }
+    });
+    await flush();
+    assert.equal(screen.castItems[0].photo, leaveAgain ? "" : "https://example.com/actor.jpg");
+    assert.equal(screen.detailEnrichmentComplete, !leaveAgain);
+    assert.equal(screen.selectedSeason, 3, "enrichment preserves the restored season");
+    if (!leaveAgain) {
+      const completed = screen.captureRouteState();
+      await screen.mount(screen.params, { isBackNavigation: true, restoredState: completed });
+      await flush();
+      assert.equal(enrichmentCalls, 1, "completed enrichment is not restarted on Back");
+      assert.equal(screen.castItems[0].photo, "https://example.com/actor.jpg");
+    }
+  }
 });

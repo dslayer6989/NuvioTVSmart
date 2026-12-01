@@ -1,5 +1,6 @@
 /* eslint-disable no-unused-vars */
 import * as internals from "./profileSelectionScreen.js";
+import { focusWithoutScroll } from "../../ui/navigation/focusWithoutScroll.js";
 
 export function createProfileSelectionScreenMethods04() {
   const {
@@ -76,13 +77,21 @@ export function createProfileSelectionScreenMethods04() {
         if (direction === "up") {
           target = navigationState.submitButton;
         } else if (direction === "down") {
+          target = navigationState.copySourceButton || navigationState.cancelButton || preferredCategoryButton;
+        } else if (direction === "right") {
+          target = preferredTabButton || preferredCategoryButton;
+        }
+      } else if (current === navigationState.copySourceButton) {
+        if (direction === "up" || direction === "left") {
+          target = navigationState.nameInput;
+        } else if (direction === "down") {
           target = navigationState.cancelButton || preferredCategoryButton;
         } else if (direction === "right") {
           target = preferredTabButton || preferredCategoryButton;
         }
       } else if (current === navigationState.cancelButton) {
         if (direction === "up") {
-          target = navigationState.nameInput;
+          target = navigationState.copySourceButton || navigationState.nameInput;
         } else if (direction === "right" || direction === "down") {
           target = preferredTabButton || preferredCategoryButton;
         } else if (direction === "left") {
@@ -193,11 +202,7 @@ export function createProfileSelectionScreenMethods04() {
       }
 
       event?.preventDefault?.();
-      try {
-        cards[nextIndex].focus({ preventScroll: true });
-      } catch (_) {
-        cards[nextIndex].focus();
-      }
+      focusWithoutScroll(cards[nextIndex]);
       return true;
     },
     updateBackground(colorHex) {

@@ -1,4 +1,5 @@
 import { Router } from "../../navigation/routerState.js";
+import { focusWithoutScroll } from "../../navigation/focusWithoutScroll.js";
 
 import { ScreenUtils } from "../../navigation/screen.js";
 
@@ -136,18 +137,31 @@ import {
 } from "./settingsScreenHelpers-01-settings-ui-state-key.js";
 import { clamp, t } from "./settingsScreenHelpers-04-row-icons.js";
 
+const SETTINGS_RAIL_HORIZONTAL_EDGE_PADDING = 24;
+
 export function updateSettingsMarqueeTargets(root) {
   root?.querySelectorAll?.(".settings-nav-label").forEach((label) => {
-    label._settingsMarqueeAnimation?.cancel?.();
-    label._settingsMarqueeAnimation = null;
-    label.classList.remove("is-marquee-active");
-    label.style.transform = "";
-    label.style.removeProperty("--settings-marquee-gap");
+    const wasMarqueeActive = Boolean(label._settingsMarqueeAnimation || label.classList.contains("is-marquee-active"));
+    if (wasMarqueeActive) {
+      label._settingsMarqueeAnimation?.cancel?.();
+      label._settingsMarqueeAnimation = null;
+      label.classList.remove("is-marquee-active");
+      label.style.transform = "";
+      label.style.removeProperty("--settings-marquee-gap");
+      if (label.dataset.marqueeText !== undefined) {
+        label.textContent = label.dataset.marqueeText;
+      }
+    }
+
     const originalText = label.dataset.marqueeText || String(label.textContent || "");
-    label.dataset.marqueeText = originalText;
-    label.textContent = originalText;
+    if (label.dataset.marqueeText !== originalText) {
+      label.dataset.marqueeText = originalText;
+    }
     const textIsRtl = isContentRtl(originalText);
-    label.setAttribute("dir", textIsRtl ? "rtl" : "ltr");
+    const nextDir = textIsRtl ? "rtl" : "ltr";
+    if (label.getAttribute("dir") !== nextDir) {
+      label.setAttribute("dir", nextDir);
+    }
 
     const item = label.closest(".settings-nav-item");
     if (!item?.classList.contains("focused")) {
@@ -185,91 +199,220 @@ export function scrollSettingsRailItem(node, options = {}) {
     return;
   }
 
-  const clientHeight = rail.clientHeight || 0;
-  const maxScroll = Math.max(0, rail.scrollHeight - clientHeight);
-  if (!clientHeight || maxScroll <= 0) {
+  // HORIZON lays the rail out as a row, so the same helper has to scroll on x.
+  const horizontal = rail.scrollWidth > rail.clientWidth + 1;
+  const clientSize = horizontal ? rail.clientWidth || 0 : rail.clientHeight || 0;
+  const maxScroll = Math.max(0, horizontal ? rail.scrollWidth - clientSize : rail.scrollHeight - clientSize);
+  if (!clientSize || maxScroll <= 0) {
     return;
   }
 
   const railRect = rail.getBoundingClientRect();
   const itemRect = node.getBoundingClientRect();
-  const itemCenterInViewport = itemRect.top - railRect.top + (itemRect.height || node.offsetHeight || 0) / 2;
-  const targetCenter = clientHeight * SETTINGS_RAIL_SCROLL_TARGET_RATIO;
-  const nextScrollTop = clamp(rail.scrollTop + itemCenterInViewport - targetCenter, 0, maxScroll);
+  const current = Number(horizontal ? rail.scrollLeft : rail.scrollTop) || 0;
+  let next;
+  if (horizontal) {
+    // Android's LazyRow only moves when the focused tab is clipped by an edge.
+    const itemStart = itemRect.left - railRect.left;
+    const itemEnd = itemStart + (itemRect.width || node.offsetWidth || 0);
+    if (itemEnd > clientSize) {
+      next = current + itemEnd - clientSize + SETTINGS_RAIL_HORIZONTAL_EDGE_PADDING;
+    } else if (itemStart < 0) {
+      next = current + itemStart - SETTINGS_RAIL_HORIZONTAL_EDGE_PADDING;
+    } else {
+      next = current;
+    }
+  } else {
+    const itemCenterInViewport = itemRect.top - railRect.top + (itemRect.height || node.offsetHeight || 0) / 2;
+    const targetCenter = clientSize * SETTINGS_RAIL_SCROLL_TARGET_RATIO;
+    next = current + itemCenterInViewport - targetCenter;
+  }
+  const nextPosition = Math.round(clamp(next, 0, maxScroll));
 
-  if (Math.abs(rail.scrollTop - nextScrollTop) < 1) {
+  const stateKey = horizontal ? "_settingsRailSpringStateX" : "_settingsRailSpringStateY";
+  if (Math.abs(current - nextPosition) < 1 && !rail[stateKey]?.raf) {
     return;
   }
   if (options?.immediate) {
-    if (rail.settingsScrollAnimationFrame) {
-      cancelAnimationFrame(rail.settingsScrollAnimationFrame);
-      rail.settingsScrollAnimationFrame = null;
+    const frameKey = horizontal ? "settingsScrollAnimationFrameX" : "settingsScrollAnimationFrame";
+    const activeFlagKey = horizontal ? "_settingsRailSpringActiveX" : "_settingsRailSpringActiveY";
+    if (rail[stateKey]?.raf) {
+      cancelAnimationFrame(rail[stateKey].raf);
     }
-    rail.scrollTop = nextScrollTop;
-    updateSettingsRailIndicators(rail);
+    if (rail[frameKey]) {
+      cancelAnimationFrame(rail[frameKey]);
+    }
+    rail[stateKey] = null;
+    rail[frameKey] = null;
+    rail[activeFlagKey] = false;
+    if (horizontal) {
+      rail.scrollLeft = nextPosition;
+    } else {
+      rail.scrollTop = nextPosition;
+    }
+    updateSettingsRailIndicators(rail, { position: nextPosition, maxScroll });
     return;
   }
-  animateSettingsRailScroll(rail, nextScrollTop);
+  animateSettingsRailScroll(rail, nextPosition, horizontal ? "x" : "y", { maxScroll });
 }
 
-export function animateSettingsRailScroll(rail, nextScrollTop) {
+export function animateSettingsRailScroll(rail, nextPosition, axis = "y", options = {}) {
   if (!rail) {
     return;
   }
 
-  if (rail.settingsScrollAnimationFrame) {
-    cancelAnimationFrame(rail.settingsScrollAnimationFrame);
-    rail.settingsScrollAnimationFrame = null;
-  }
+  const target = Math.round(Number(nextPosition) || 0);
+  const frameKey = axis === "x" ? "settingsScrollAnimationFrameX" : "settingsScrollAnimationFrame";
+  const stateKey = axis === "x" ? "_settingsRailSpringStateX" : "_settingsRailSpringStateY";
+  const activeFlagKey = axis === "x" ? "_settingsRailSpringActiveX" : "_settingsRailSpringActiveY";
 
-  const startTop = Number(rail.scrollTop || 0);
-  if (Math.abs(nextScrollTop - startTop) < 1 || typeof requestAnimationFrame !== "function") {
-    rail.scrollTop = nextScrollTop;
-    updateSettingsRailIndicators(rail);
-    return;
-  }
-
-  let position = startTop;
-  let velocity = 0;
-  let lastTime = performance.now();
-  const damping = 2 * SETTINGS_RAIL_SCROLL_DAMPING_RATIO * Math.sqrt(SETTINGS_RAIL_SCROLL_STIFFNESS);
-  const step = (now) => {
-    const deltaSeconds = Math.min(0.034, Math.max(0.001, (now - lastTime) / 1000));
-    lastTime = now;
-
-    const displacement = position - nextScrollTop;
-    const acceleration = -SETTINGS_RAIL_SCROLL_STIFFNESS * displacement - damping * velocity;
-    velocity += acceleration * deltaSeconds;
-    position += velocity * deltaSeconds;
-    rail.scrollTop = position;
-    updateSettingsRailIndicators(rail);
-
-    if (Math.abs(position - nextScrollTop) > 0.5 || Math.abs(velocity) > 0.5) {
-      rail.settingsScrollAnimationFrame = requestAnimationFrame(step);
+  const readPosition = () => Number(axis === "x" ? rail.scrollLeft : rail.scrollTop) || 0;
+  const writePosition = (value) => {
+    if (axis === "x") {
+      rail.scrollLeft = value;
     } else {
-      rail.scrollTop = nextScrollTop;
-      rail.settingsScrollAnimationFrame = null;
-      updateSettingsRailIndicators(rail);
+      rail.scrollTop = value;
     }
   };
 
-  rail.settingsScrollAnimationFrame = requestAnimationFrame(step);
+  // Constrained sets snap, like Home: on a 2019 Tizen set the spring cost a
+  // 10 ms composite on each of its ~11 frames, for every key in Settings.
+  const snap = Boolean(globalThis.document?.body?.classList?.contains("performance-constrained"));
+  if (snap || typeof requestAnimationFrame !== "function") {
+    const existing = rail[stateKey];
+    if (existing?.raf && typeof cancelAnimationFrame === "function") {
+      cancelAnimationFrame(existing.raf);
+    }
+    if (rail[frameKey] && typeof cancelAnimationFrame === "function") {
+      cancelAnimationFrame(rail[frameKey]);
+    }
+    rail[stateKey] = null;
+    rail[frameKey] = null;
+    rail[activeFlagKey] = false;
+    writePosition(target);
+    updateSettingsRailIndicators(rail, { position: target, maxScroll: options?.maxScroll });
+    return;
+  }
+
+  const existing = rail[stateKey];
+  if (existing?.raf) {
+    existing.target = target;
+    if (Number.isFinite(Number(options?.maxScroll))) {
+      existing.maxScroll = Number(options.maxScroll);
+    }
+    return;
+  }
+
+  const startPosition = readPosition();
+  if (Math.abs(target - startPosition) < 1) {
+    writePosition(target);
+    updateSettingsRailIndicators(rail, { position: target, maxScroll: options?.maxScroll });
+    return;
+  }
+
+  const stiffness = SETTINGS_RAIL_SCROLL_STIFFNESS;
+  const dampingRatio = SETTINGS_RAIL_SCROLL_DAMPING_RATIO;
+  const precision = 1;
+  const velocityEpsilon = 12;
+  const damping = 2 * dampingRatio * Math.sqrt(stiffness);
+  const frame = rail.closest?.(".settings-sidebar-frame") || null;
+  const maxScroll = Number.isFinite(Number(options?.maxScroll))
+    ? Number(options.maxScroll)
+    : Math.max(0, axis === "x" ? rail.scrollWidth - rail.clientWidth : rail.scrollHeight - rail.clientHeight);
+
+  const state = {
+    raf: null,
+    position: startPosition,
+    velocity: 0,
+    target,
+    lastTime: performance.now(),
+    lastWritten: Math.round(startPosition),
+    maxScroll,
+    frame,
+    stiffness,
+    damping,
+    precision,
+    velocityEpsilon
+  };
+
+  rail[stateKey] = state;
+  rail[activeFlagKey] = true;
+
+  const step = (now) => {
+    if (rail.isConnected === false) {
+      rail[stateKey] = null;
+      rail[frameKey] = null;
+      rail[activeFlagKey] = false;
+      return;
+    }
+
+    const deltaSeconds = Math.min(0.034, Math.max(0.001, (now - state.lastTime) / 1000));
+    state.lastTime = now;
+
+    const subSteps = Math.max(1, Math.ceil(deltaSeconds / 0.004));
+    const stepSeconds = deltaSeconds / subSteps;
+    for (let i = 0; i < subSteps; i += 1) {
+      const displacement = state.position - state.target;
+      const acceleration = -state.stiffness * displacement - state.damping * state.velocity;
+      state.velocity += acceleration * stepSeconds;
+      state.position += state.velocity * stepSeconds;
+    }
+
+    const settled = Math.abs(state.position - state.target) <= state.precision && Math.abs(state.velocity) <= state.velocityEpsilon;
+
+    if (!settled) {
+      const nextRounded = Math.round(state.position);
+      if (nextRounded !== state.lastWritten) {
+        state.lastWritten = nextRounded;
+        writePosition(nextRounded);
+        updateSettingsRailIndicators(rail, {
+          position: nextRounded,
+          maxScroll: state.maxScroll,
+          frame: state.frame
+        });
+      }
+      state.raf = requestAnimationFrame(step);
+      rail[frameKey] = state.raf;
+    } else {
+      if (state.lastWritten !== state.target) {
+        writePosition(state.target);
+      }
+      rail[stateKey] = null;
+      rail[frameKey] = null;
+      rail[activeFlagKey] = false;
+      updateSettingsRailIndicators(rail, {
+        position: state.target,
+        maxScroll: state.maxScroll,
+        frame: state.frame
+      });
+    }
+  };
+
+  state.raf = requestAnimationFrame(step);
+  rail[frameKey] = state.raf;
 }
 
-export function updateSettingsRailIndicators(rail) {
+export function updateSettingsRailIndicators(rail, metrics = null) {
   if (!rail) {
     return;
   }
 
-  const frame = rail.closest?.(".settings-sidebar-frame");
+  const frame = metrics?.frame || rail.closest?.(".settings-sidebar-frame");
   if (!frame) {
     return;
   }
 
-  const maxScroll = Math.max(0, rail.scrollHeight - rail.clientHeight);
-  const scrollTop = Number(rail.scrollTop || 0);
-  frame.classList.toggle("can-scroll-backward", scrollTop > 1);
-  frame.classList.toggle("can-scroll-forward", maxScroll > 1 && scrollTop < maxScroll - 1);
+  if (metrics && Number.isFinite(metrics.position) && Number.isFinite(metrics.maxScroll)) {
+    frame.classList.toggle("can-scroll-backward", metrics.position > 1);
+    frame.classList.toggle("can-scroll-forward", metrics.maxScroll > 1 && metrics.position < metrics.maxScroll - 1);
+    return;
+  }
+
+  const horizontal = rail.scrollWidth > rail.clientWidth + 1;
+  const maxScroll = Math.max(0, horizontal ? rail.scrollWidth - rail.clientWidth : rail.scrollHeight - rail.clientHeight);
+  const position = Number(horizontal ? rail.scrollLeft : rail.scrollTop) || 0;
+  frame.classList.toggle("can-scroll-backward", position > 1);
+  frame.classList.toggle("can-scroll-forward", maxScroll > 1 && position < maxScroll - 1);
 }
 
 export function updateSettingsRailIndicatorsSoon(rail) {
@@ -280,15 +423,7 @@ export function updateSettingsRailIndicatorsSoon(rail) {
 }
 
 export function focusSettingsNode(node) {
-  if (!node || typeof node.focus !== "function") {
-    return;
-  }
-
-  try {
-    node.focus({ preventScroll: true });
-  } catch (_) {
-    node.focus();
-  }
+  focusWithoutScroll(node);
 }
 
 export function isScrollContainerAtBoundary(node, direction) {

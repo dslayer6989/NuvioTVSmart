@@ -89,7 +89,8 @@ export {
   buildCatalogOrderKey,
   catalogShouldShowOnHome,
   catalogSkipStep,
-  catalogSupportsExtra
+  catalogSupportsExtra,
+  selectHomeCatalogDescriptorsToLoad
 } from "../../../core/addons/homeCatalogs.js";
 
 export {
@@ -158,6 +159,7 @@ export {
   HOME_MODERN_HERO_BACKDROP_CROSSFADE_MS,
   HOME_PERF_DEBUG,
   HOME_RETURN_FOCUS_STATE_KEY,
+  HOME_ROUTE_RETURN_SETTLE_MS,
   HOME_ROW_RETRY_TIMEOUT_MS,
   HOME_ROW_TIMEOUT_MS,
   HOME_STABLE_GATE_TIMEOUT_MS
@@ -195,7 +197,7 @@ export {
   MODERN_SIDEBAR_PILL_AUTO_COLLAPSE_MS,
   CW_RELEASE_ALERT_MAX_AGE_MS,
   isDirectionalKeyCode,
-  HOME_LAZY_IMAGE_SELECTOR,
+  HOME_LAZY_IMAGE_LIFECYCLE_SELECTOR,
   HOME_LAZY_IMAGE_ROW_SELECTOR,
   homePerfNow,
   logHomePerf,
@@ -223,6 +225,8 @@ export {
   HERO_IMAGE_PRELOAD_CACHE_LIMIT,
   HERO_IMAGE_PRELOAD_TIMEOUT_MS,
   heroImagePreloadCache,
+  preloadHeroBackdrop,
+  preloadHeroLogo,
   preloadImageSource,
   preloadHeroAssets,
   prepareHeroImageEnter
@@ -314,6 +318,7 @@ export {
   getCachedContinueWatchingEnrichment,
   applyCachedContinueWatchingEnrichment,
   saveContinueWatchingEnrichment,
+  saveContinueWatchingEnrichments,
   readContinueWatchingDisplaySnapshot,
   writeContinueWatchingDisplaySnapshot,
   buildContinueWatchingSignature,
@@ -358,3 +363,7 @@ export {
 } from "./homeScreenHelpers-14-get-home-grid-column-count.js";
 
 export { createPosterCardMarkup } from "./homeScreenHelpers-15-create-poster-card-markup.js";
+
+export { PlayerSettingsStore } from "../../../data/local/playerSettingsStore.js";
+
+export { isAutoPlayEffectivelyEnabled } from "../../../core/streams/streamAutoPlaySelector.js";

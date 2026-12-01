@@ -1,3 +1,4 @@
+import { continueWatchingClickOpensDetails } from "./continueWatchingClickAction.js";
 import * as internals from "./homeScreenContext.js";
 
 export function createHomeScreenMethods08() {
@@ -16,12 +17,12 @@ export function createHomeScreenMethods08() {
   } = internals;
 
   return {
-    openHoldMenuForNode(node) {
+    openHoldMenuForNode(node, fromPointer = false) {
       if (this.isContinueWatchingHoldTarget(node)) {
-        return this.openContinueWatchingMenu(node);
+        return this.openContinueWatchingMenu(node, fromPointer);
       }
       if (this.isPosterHoldTarget(node)) {
-        void this.openPosterHoldMenu(node);
+        void this.openPosterHoldMenu(node, fromPointer);
         return true;
       }
       return false;
@@ -62,7 +63,7 @@ export function createHomeScreenMethods08() {
         String(node.dataset.episode || "") === String(pending.episode || "")
       );
     },
-    startPendingContinueWatchingHold(node) {
+    startPendingContinueWatchingHold(node, fromPointer = false) {
       if (!this.isHomeHoldTarget(node)) {
         return false;
       }
@@ -88,15 +89,19 @@ export function createHomeScreenMethods08() {
       this.pendingContinueWatchingHoldTimer = setTimeout(() => {
         this.pendingContinueWatchingHoldTimer = null;
         const pending = this.pendingContinueWatchingHoldTarget;
-        if (!pending || Router.getCurrent() !== "home") {
+        if (!pending || Router.getCurrentScreen?.() !== this) {
           return;
         }
-        const current = this.container?.querySelector(".home-continue-card.focusable.focused, .home-poster-card.focusable.focused") || null;
+        let current = this.container?.querySelector(".home-continue-card.focusable.focused, .home-poster-card.focusable.focused") || null;
+        if (fromPointer && !this.hasPendingContinueWatchingHold(current)) {
+          // Pointer holds are tied to the pressed card, which may not be the focused one.
+          current = node;
+        }
         if (!this.hasPendingContinueWatchingHold(current)) {
           return;
         }
         pending.holdTriggered = true;
-        this.openHoldMenuForNode(current);
+        this.openHoldMenuForNode(current, fromPointer);
       }, CW_HOLD_DELAY_MS);
       return true;
     },
@@ -126,7 +131,7 @@ export function createHomeScreenMethods08() {
       if (!item?.contentId) {
         return false;
       }
-      this.openContinueWatchingFromItem(item);
+      this.openContinueWatchingSelection(item);
       return true;
     },
     scheduleContinueWatchingEnter(node) {
@@ -143,7 +148,7 @@ export function createHomeScreenMethods08() {
         this.pendingContinueWatchingEnterTimer = null;
         const pending = this.pendingContinueWatchingEnterTarget;
         this.pendingContinueWatchingEnterTarget = null;
-        if (!pending || Router.getCurrent() !== "home") {
+        if (!pending || Router.getCurrentScreen?.() !== this) {
           return;
         }
         const current = this.container?.querySelector(".home-continue-card.focusable.focused") || null;
@@ -158,9 +163,21 @@ export function createHomeScreenMethods08() {
           return;
         }
         this.rememberReturnFocusForNode(current);
-        this.openContinueWatchingFromItem(focusedItem);
+        this.openContinueWatchingSelection(focusedItem);
       }, CW_ENTER_DELAY_MS);
       return true;
+    },
+    // Selecting a card follows the "On Select" setting; the item menu does not.
+    openContinueWatchingSelection(item) {
+      const normalized = normalizeContinueWatchingItem(item);
+      if (
+        normalized?.contentId &&
+        !isCloudContinueWatchingItem(normalized) &&
+        continueWatchingClickOpensDetails(this.layoutPrefs?.continueWatchingClickAction, normalized)
+      ) {
+        return this.openContinueWatchingDetails(item);
+      }
+      return this.openContinueWatchingFromItem(item);
     },
     openContinueWatchingFromItem(item, options = {}) {
       const normalized = normalizeContinueWatchingItem(item);

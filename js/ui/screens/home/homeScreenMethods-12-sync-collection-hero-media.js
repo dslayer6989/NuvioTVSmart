@@ -1,7 +1,9 @@
 import * as internals from "./homeScreenContext.js";
+import { detachTrailerVideoSource } from "../../../core/media/trailerVideoSource.js";
+import { getTrailerCleanupDelayMs } from "../../../platform/tvPerformancePolicy.js";
 
 export function createHomeScreenMethods12() {
-  const { MODERN_HOME_CONSTANTS, firstNonEmpty, isCollectionFolderItem, normalizeCollectionFolderItem } = internals;
+  const { getTvRuntimePerformanceProfile, firstNonEmpty, isCollectionFolderItem, normalizeCollectionFolderItem } = internals;
 
   return {
     syncCollectionHeroMedia(hero = null) {
@@ -143,32 +145,50 @@ export function createHomeScreenMethods12() {
         }
       });
     },
-    clearTrailerLayer(container) {
+    cancelTrailerLayerCleanup(container) {
       if (!container) {
         return;
       }
       const pendingCleanup = this.homeTrailerLayerCleanupTimers?.get?.(container);
+      if (!pendingCleanup) {
+        return;
+      }
+      if (pendingCleanup.idleId) {
+        globalThis.cancelIdleCallback?.(pendingCleanup.idleId);
+      }
+      if (pendingCleanup.timeoutId) {
+        clearTimeout(pendingCleanup.timeoutId);
+      }
+      this.homeTrailerLayerCleanupTimers.delete(container);
+    },
+    clearTrailerLayer(container) {
+      if (!container) {
+        return;
+      }
+      this.homeTrailerHandoff = null;
+      const pendingCleanup = this.homeTrailerLayerCleanupTimers?.get?.(container);
+      const pendingHide = this.homeTrailerLayerHideTimers?.get?.(container);
       // Home mounts an empty trailer layer for every poster. Leaving Home used
       // to traverse and clear all of those no-op nodes synchronously, which is
       // avoidable on constrained TV runtimes. Keep handling active, populated,
       // and scheduled layers so trailer teardown semantics remain unchanged.
       if (!container.classList.contains("is-active") && !container.firstElementChild && !pendingCleanup) {
+        this.mountedHomeTrailerLayers?.delete(container);
         return;
       }
-      if (pendingCleanup) {
-        if (pendingCleanup.idleId) {
-          globalThis.cancelIdleCallback?.(pendingCleanup.idleId);
-        }
-        if (pendingCleanup.timeoutId) {
-          clearTimeout(pendingCleanup.timeoutId);
-        }
-        this.homeTrailerLayerCleanupTimers.delete(container);
+      if (pendingHide) {
+        clearTimeout(pendingHide);
+        this.homeTrailerLayerHideTimers.delete(container);
       }
+      this.cancelTrailerLayerCleanup(container);
       this.pauseTrailerLayer(container);
       const activeFrame = container.querySelector("iframe");
       if (activeFrame) {
         this.homeTrailerFrameCleanup?.get(activeFrame)?.();
         this.homeTrailerFrameCleanup?.delete(activeFrame);
+        try {
+          activeFrame.remove?.();
+        } catch (_) {}
         try {
           activeFrame.src = "about:blank";
         } catch (_) {}
@@ -178,13 +198,15 @@ export function createHomeScreenMethods12() {
       }
       const activeVideo = container.querySelector("video");
       if (activeVideo) {
+        detachTrailerVideoSource(activeVideo);
         try {
           activeVideo.removeAttribute("src");
           activeVideo.load?.();
         } catch (_) {}
       }
       container.innerHTML = "";
-      container.classList.remove("is-active");
+      container.classList.remove("is-active", "is-trailer-layer-idle-hidden");
+      this.mountedHomeTrailerLayers?.delete(container);
     },
     pauseTrailerLayer(container) {
       if (!container) {
@@ -212,20 +234,80 @@ export function createHomeScreenMethods12() {
         } catch (_) {}
       }
     },
+    scheduleTrailerLayerHide(container) {
+      if (!container) {
+        return;
+      }
+      this.homeTrailerLayerHideTimers ||= new WeakMap();
+      const pendingHide = this.homeTrailerLayerHideTimers.get(container);
+      if (pendingHide) {
+        clearTimeout(pendingHide);
+      }
+      // The layer fades out for 480 ms. Hide it only after the fade, so the
+      // visible transition is unchanged; keeping a transparent iframe in the
+      // compositor for the whole navigation is what we avoid.
+      const timer = setTimeout(() => {
+        this.homeTrailerLayerHideTimers.delete(container);
+        if (!container.isConnected || container.classList.contains("is-active")) {
+          return;
+        }
+        container.classList.add("is-trailer-layer-idle-hidden");
+      }, 520);
+      this.homeTrailerLayerHideTimers.set(container, timer);
+    },
+    getHomeTrailerLayers(selector, { activeOnly = false } = {}) {
+      if (this.mountedHomeTrailerLayers instanceof Set) {
+        const layers = [];
+        this.mountedHomeTrailerLayers.forEach((layer) => {
+          if (!layer || layer.isConnected === false) {
+            this.mountedHomeTrailerLayers.delete(layer);
+            return;
+          }
+          if (activeOnly && !layer.classList?.contains?.("is-active")) {
+            return;
+          }
+          layers.push(layer);
+        });
+        return layers;
+      }
+      if (
+        typeof this.container?.getElementsByTagName === "function" &&
+        this.container.getElementsByTagName("iframe").length === 0 &&
+        this.container.getElementsByTagName("video").length === 0
+      ) {
+        return [];
+      }
+      return Array.from(this.container?.querySelectorAll?.(selector) || []);
+    },
+    pauseActiveTrailerLayersForNavigation() {
+      const layers = this.getHomeTrailerLayers(".home-hero-trailer-layer.is-active, .home-poster-trailer-layer.is-active", {
+        activeOnly: true
+      });
+      layers?.forEach((layer) => {
+        this.pauseTrailerLayer(layer);
+        layer.classList.remove("is-active");
+        this.scheduleTrailerLayerHide(layer);
+      });
+    },
     scheduleTrailerLayerCleanup(container) {
       if (!container) {
         return;
       }
-      this.pauseTrailerLayer(container);
       this.homeTrailerLayerCleanupTimers ||= new WeakMap();
       const pendingCleanup = this.homeTrailerLayerCleanupTimers.get(container);
+      // Home mounts an empty trailer layer per poster: arming a timer on those
+      // would only run clearTrailerLayer on nothing after every focus move.
+      if (!pendingCleanup && !container.classList.contains("is-active") && !container.firstElementChild) {
+        return;
+      }
+      this.pauseTrailerLayer(container);
+      container.classList.remove("is-active");
+      this.scheduleTrailerLayerHide(container);
+      // Never slide a pending deadline: every later focus move calls this
+      // through collapseFocusedPoster, which used to keep the paused player
+      // alive for the whole navigation.
       if (pendingCleanup) {
-        if (pendingCleanup.idleId) {
-          globalThis.cancelIdleCallback?.(pendingCleanup.idleId);
-        }
-        if (pendingCleanup.timeoutId) {
-          clearTimeout(pendingCleanup.timeoutId);
-        }
+        return;
       }
       const cleanupState = { idleId: 0, timeoutId: 0, completed: false };
       const cleanup = () => {
@@ -249,31 +331,63 @@ export function createHomeScreenMethods12() {
           return;
         }
         cleanup();
-      }, MODERN_HOME_CONSTANTS.smartTvTrailerCleanupDelayMs);
+      }, getTrailerCleanupDelayMs(getTvRuntimePerformanceProfile()));
       this.homeTrailerLayerCleanupTimers.set(container, cleanupState);
-      container.classList.remove("is-active");
     },
     refreshPendingHomeTrailerCleanup() {
+      const layers = this.getHomeTrailerLayers(".home-poster-trailer-layer, .home-hero-trailer-layer");
+      // A YouTube iframe that has not shown a frame yet is pure boot work on the
+      // app's thread: 2.4 s of long tasks on a 2025 OLED, far more on slow sets.
+      // Once the user moves on nothing visible is lost by dropping it, on any TV.
+      layers?.forEach((layer) => {
+        const frame = layer.querySelector("iframe");
+        if (!frame || frame.dataset.trailerRevealed === "true" || frame.dataset.trailerBootDrop === "true") {
+          return;
+        }
+        frame.dataset.trailerBootDrop = "true";
+        // After the focus frame, not inside the key handler.
+        setTimeout(() => {
+          if (frame.isConnected !== false && layer.querySelector("iframe") === frame && frame.dataset.trailerRevealed !== "true") {
+            this.cancelTrailerLayerCleanup?.(layer);
+            this.clearTrailerLayer(layer);
+          }
+        }, 0);
+      });
       if (!this.shouldUseImmediateFocusScroll()) {
         return;
       }
-      const layers = this.container?.querySelectorAll(".home-poster-trailer-layer, .home-hero-trailer-layer");
       layers?.forEach((layer) => {
-        const hasPendingCleanup = this.homeTrailerLayerCleanupTimers?.has?.(layer);
-        if (hasPendingCleanup || layer.querySelector("iframe, video")) {
+        // Never re-arm a pending cleanup: each later key would postpone it and
+        // keep the paused player alive for the whole navigation.
+        if (this.homeTrailerLayerCleanupTimers?.has?.(layer)) {
+          return;
+        }
+        if (layer.querySelector("iframe, video")) {
           this.scheduleTrailerLayerCleanup(layer);
         }
       });
     },
     clearHomeTrailerLayers() {
-      const layers = this.container?.querySelectorAll(".home-poster-trailer-layer, .home-hero-trailer-layer");
+      const layers = this.getHomeTrailerLayers(".home-poster-trailer-layer, .home-hero-trailer-layer");
       layers?.forEach((layer) => this.clearTrailerLayer(layer));
+      this.mountedHomeTrailerLayers?.clear();
     },
     setHeroTrailerActive(active = false, heroMedia = null) {
       const isActive = Boolean(active);
       const media = heroMedia || this.container?.querySelector(".home-modern-hero-media");
       media?.classList.toggle("trailer-active", isActive);
       this.container?.querySelector(".home-modern-stage")?.classList.toggle("is-hero-trailer-active", isActive);
+      if (isActive) {
+        const heroLayer = this.container?.querySelector(".home-hero-trailer-layer");
+        if (heroLayer) {
+          const pendingHide = this.homeTrailerLayerHideTimers?.get?.(heroLayer);
+          if (pendingHide) {
+            clearTimeout(pendingHide);
+            this.homeTrailerLayerHideTimers.delete(heroLayer);
+          }
+          heroLayer.classList.remove("is-trailer-layer-idle-hidden");
+        }
+      }
     },
     restorePersistentHeroTrailer(node, options = {}) {
       if (!this.isModernPosterNode(node)) {
@@ -286,7 +400,7 @@ export function createHomeScreenMethods12() {
       if (shouldExpand) {
         this.expandFocusedPoster(node);
       }
-      if (!shouldPreviewTrailer || trailerTarget !== "hero_media" || !flowKey) {
+      if (!shouldPreviewTrailer || !["hero_media", "hero_media_no_expand"].includes(trailerTarget) || !flowKey) {
         return false;
       }
       const cachedState = this.heroTrailerPlaybackState;
@@ -309,14 +423,16 @@ export function createHomeScreenMethods12() {
     getFocusedPosterFlowConfig(prefs = this.layoutPrefs || {}) {
       const useLandscapePosters = Boolean(prefs.modernLandscapePostersEnabled);
       const expandSettingEnabled = Boolean(prefs.focusedPosterBackdropExpandEnabled);
-      const requestedTrailerTarget =
-        String(prefs.focusedPosterBackdropTrailerPlaybackTarget || "hero_media").toLowerCase() === "expanded_card"
-          ? "expanded_card"
-          : "hero_media";
+      const storedTrailerTarget = String(prefs.focusedPosterBackdropTrailerPlaybackTarget || "hero_media").toLowerCase();
+      const requestedTrailerTarget = ["expanded_card", "hero_media_no_expand"].includes(storedTrailerTarget)
+        ? storedTrailerTarget
+        : "hero_media";
       const trailerEnabled = Boolean(prefs.focusedPosterBackdropTrailerEnabled) && !this.shouldSuppressAutomaticTrailerPlayback();
       const shouldPreviewTrailer = trailerEnabled && (useLandscapePosters || expandSettingEnabled);
       const landscapeExpandedCardMode = useLandscapePosters && shouldPreviewTrailer && requestedTrailerTarget === "expanded_card";
-      const shouldExpand = (expandSettingEnabled && !useLandscapePosters) || landscapeExpandedCardMode;
+      const suppressCardExpansionForHeroTrailer = shouldPreviewTrailer && requestedTrailerTarget === "hero_media_no_expand";
+      const shouldExpand =
+        !suppressCardExpansionForHeroTrailer && ((expandSettingEnabled && !useLandscapePosters) || landscapeExpandedCardMode);
       return {
         shouldExpand,
         shouldPreviewTrailer,

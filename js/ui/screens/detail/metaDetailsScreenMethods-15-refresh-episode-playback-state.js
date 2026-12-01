@@ -36,10 +36,15 @@ export function createMetaDetailsScreenMethods15() {
         watchProgressRepository.getResumeByContentIds(this.resumeContentIds?.length ? this.resumeContentIds : [this.params?.itemId]),
         getDetailAllProgressPromise(),
         watchedItemsRepository.getAll(),
-        watchedItemsRepository.isWatched(this.params?.itemId)
+        watchedItemsRepository.isWatched(this.params?.itemId, {
+          contentType: this.params?.itemType
+        })
       ]);
       const projectedTitleWatched = await isDetailTitleWatched(this.params?.itemId, this.params?.itemType, this.meta, allWatchedItems);
-      this.resumeProgress = progress && isWatchProgressInProgress(progress) ? progress : null;
+      const latestProgress = isSeriesDetailMeta(this.meta, this.episodes)
+        ? this.getLatestSeriesProgress(progress, allProgressItems)
+        : progress;
+      this.resumeProgress = latestProgress && isWatchProgressInProgress(latestProgress) ? latestProgress : null;
       const detailContentReference = buildDetailContentReference(this.params?.itemId, this.meta, this.params);
       this.isMarkedWatched = Boolean(
         projectedTitleWatched ||
@@ -49,7 +54,7 @@ export function createMetaDetailsScreenMethods15() {
       );
       const progressItemsForDetail = this.resumeProgress ? [this.resumeProgress, ...allProgressItems] : allProgressItems;
       this.buildEpisodeState(progressItemsForDetail, allWatchedItems, this.enrichedWatchedState);
-      this.nextEpisodeToWatch = this.computeNextEpisodeToWatch(this.resumeProgress || progress);
+      this.nextEpisodeToWatch = this.computeNextEpisodeToWatch(latestProgress);
     },
     async setEpisodeWatchedState(episode, watched) {
       const profileId = ProfileManager.getActiveProfileId();
@@ -141,6 +146,9 @@ export function createMetaDetailsScreenMethods15() {
       if (option.action === "playManually") {
         this.closeEpisodeHoldMenu({ restoreFocus: false });
         return this.startEpisodeFromHoldMenu(episode, { manualSelection: true });
+      }
+      if (option.action === "rateEpisode") {
+        return this.openEpisodeRatingDialog(episode);
       }
       if (option.action === "toggleWatched") {
         this.closeEpisodeHoldMenu({ restoreFocus: false });
@@ -271,7 +279,7 @@ export function createMetaDetailsScreenMethods15() {
                      data-trailer-index="${index}"
                      data-trailer-yt-id="${escapeHtml(ytId)}">
               <div class="detail-morelike-poster-wrap">
-                <img class="detail-morelike-poster-image" src="https://img.youtube.com/vi/${escapeHtml(ytId)}/hqdefault.jpg" alt="${escapeHtml(title)}" loading="lazy" decoding="async" />
+                <img class="detail-morelike-poster-image" src="https://img.youtube.com/vi/${escapeHtml(ytId)}/hqdefault.jpg" alt="" loading="lazy" decoding="async" />
                 <span class="detail-trailer-play-badge"><img src="assets/icons/trailer_play_button.svg" alt="" aria-hidden="true" /></span>
               </div>
               <div class="detail-morelike-name">${escapeHtml(title)}</div>

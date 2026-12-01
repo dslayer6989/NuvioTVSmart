@@ -14,6 +14,10 @@ export function createSettingsScreenMethods15() {
       this.mediaServersView = null;
       this.mediaServerError = null;
       this.stopTrackingWork?.();
+      this.networkSpeedTestAbortController?.abort?.();
+      this.networkSpeedTestAbortController = null;
+      this.streamSpeedTestAbortController?.abort?.();
+      this.streamSpeedTestAbortController = null;
       this.isMounted = false;
       this.settingsMountToken = (this.settingsMountToken || 0) + 1;
       this.memberAccessUnsubscribe?.();
@@ -35,6 +39,10 @@ export function createSettingsScreenMethods15() {
         cancelAnimationFrame(navSlot.settingsScrollAnimationFrame);
         navSlot.settingsScrollAnimationFrame = null;
       }
+      if (navSlot?.settingsScrollAnimationFrameX) {
+        cancelAnimationFrame(navSlot.settingsScrollAnimationFrameX);
+        navSlot.settingsScrollAnimationFrameX = null;
+      }
       this.handleWheelBound = null;
       this.handleClickBound = null;
       this.handleRailScrollBound = null;
@@ -49,6 +57,7 @@ export function createSettingsScreenMethods15() {
       this.expandedSections = {};
       this.optionDialog = null;
       this.textDialog = null;
+      this.mdbReorderSession = null;
       this.dialogFocusIndex = 0;
       this.sidebarExpanded = false;
       this.pillIconOnly = false;

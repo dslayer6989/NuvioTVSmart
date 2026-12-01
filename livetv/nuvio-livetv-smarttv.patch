@@ -1,12 +1,12 @@
 diff --git a/appinfo.json b/appinfo.json
-index ecb42f9ab6304a9fcae92d7602f3f3e74b9e4b8b..e5ba36578505ad17ba985265b3970dbe5ec77f42 100644
+index 854c5b5639fc00d17dec0400db168e6266f4b1e0..ef3ec2e10b48186fe79f02f4274babdb0f682436 100644
 --- a/appinfo.json
 +++ b/appinfo.json
 @@ -1,10 +1,10 @@
  {
 -  "id": "space.nuvio.webos",
 +  "id": "com.wgdively.nuvio.livetv",
-   "version": "1.2.9",
+   "version": "1.5.2",
    "vendor": "Nuvio Media",
    "type": "web",
    "main": "index.html",
@@ -241,7 +241,7 @@ index 0000000000000000000000000000000000000000..8f51d06486c9c3048b8c8b0a64028a42
 +OTHER DEALINGS IN THE FONT SOFTWARE.
 diff --git a/assets/fonts/theme/oswald-OFL.txt b/assets/fonts/theme/oswald-OFL.txt
 new file mode 100644
-index 0000000000000000000000000000000000000000..4d4e319b6114be0174e6de5d8090408f78dc65b8
+index 0000000000000000000000000000000000000000..9d0219e980f80da5a504e3b397d6113adffd8d67
 --- /dev/null
 +++ b/assets/fonts/theme/oswald-OFL.txt
 @@ -0,0 +1,93 @@
@@ -8651,20 +8651,20 @@ index 0000000000000000000000000000000000000000..4242819025f4f13ed17079d92b60b1a2
 +  font-weight: 700;
 +}
 diff --git a/js/app.js b/js/app.js
-index 3c0e561c6d7e519e8a4e5a597a7305f0456bc991..d7d1fa7c5409e93275162741dd7feed572e7cea0 100644
+index 5496d9c5ff22e357b29e54d715123fe8c528204c..891cafb52a8afda6fa02205c66969dc591312a2f 100644
 --- a/js/app.js
 +++ b/js/app.js
-@@ -3,7 +3,6 @@ import { MediaServerSyncService } from "./core/profile/mediaServerSyncService.js
- import { installCustomPosterFallback } from "./core/poster/customPoster.js";
- import { installWebOsImgurImageFallback } from "./core/media/imageProxy.js";
+@@ -5,7 +5,6 @@ import { installWebOsImgurImageFallback } from "./core/media/imageProxy.js";
+ import { startTvArtworkLazyLoader } from "./ui/images/tvArtworkLazyLoader.js";
+ import { installFrameBudgetSampler } from "./core/diagnostics/frameBudget.js";
  import { AmbientMode } from "./ui/ambient/ambientMode.js";
 -/* global __NUVIO_APP_VERSION__ */
  
  import "./core/diagnostics/consoleDebugBuffer.js";
- import { detailWatchedEnrichmentService } from "./data/repository/detailWatchedEnrichmentService.js";
-@@ -29,9 +28,6 @@ import { PluginServiceClient } from "./platform/pluginServiceClient.js";
- import { getTvRuntimePerformanceProfile } from "./platform/tvRuntimePerformance.js";
+ import { markBootTiming } from "./core/diagnostics/bootTiming.js";
+@@ -42,9 +41,6 @@ import {
  import { LocalStore } from "./core/storage/localStore.js";
+ import { LocalStoreBackup } from "./core/storage/localStoreBackup.js";
  import { I18n } from "./i18n/index.js";
 -import { getLatestAppUpdateWithRetry } from "./core/update/appUpdateService.js";
 -import { shouldShowUpdate } from "./core/update/updateBannerPolicy.js";
@@ -8672,7 +8672,7 @@ index 3c0e561c6d7e519e8a4e5a597a7305f0456bc991..d7d1fa7c5409e93275162741dd7feed5
  import { resolveExperienceRoute } from "./core/profile/experienceModeRouting.js";
  import { PluginRuntime } from "./core/player/pluginRuntime.js";
  import { installPartyEffects } from "./ui/screens/party/partyEffects.js";
-@@ -62,11 +58,6 @@ const SIGNED_OUT_ALLOWED_ROUTES = new Set([
+@@ -120,11 +116,6 @@ const SIGNED_OUT_ALLOWED_ROUTES = new Set([
  ]);
  let hasSelectedProfileThisSession = false;
  let appShellRendered = false;
@@ -8682,9 +8682,9 @@ index 3c0e561c6d7e519e8a4e5a597a7305f0456bc991..d7d1fa7c5409e93275162741dd7feed5
 -const UPDATE_DISMISSED_TAG_KEY = "app_update_dismissed_tag";
 -const UPDATE_ROUTE_WAIT_TIMEOUT_MS = 60_000;
  
- function markBootStage(stage) {
-   const guard = globalThis.NuvioBootGuard;
-@@ -87,44 +78,6 @@ function shouldDisableTizenPluginSupport() {
+ // Settings icons are Material Icons ligatures from Google Fonts. The font only
+ // downloads on first use, so the first Settings open painted "grid_view",
+@@ -172,44 +163,6 @@ function shouldDisableTizenPluginSupport() {
    return Platform.isTizen() && !TizenCapabilities.canUsePlugins();
  }
  
@@ -8729,16 +8729,18 @@ index 3c0e561c6d7e519e8a4e5a597a7305f0456bc991..d7d1fa7c5409e93275162741dd7feed5
  function isSignedOutRouteAllowed() {
    return SIGNED_OUT_ALLOWED_ROUTES.has(Router.getCurrent());
  }
-@@ -597,7 +550,6 @@ async function bootstrapApp() {
+@@ -871,9 +824,6 @@ async function bootstrapApp() {
    if (!getTvRuntimePerformanceProfile().isPerformanceConstrained) {
      warmStreamingLibs({ delayMs: 1400 });
    }
--  void checkForAppUpdateOnStartup();
+-  runAfterFirstHomePaint(() => {
+-    void checkForAppUpdateOnStartup();
+-  });
  
    markBootStage("Restoring session");
    DeviceSessionRegistration.start();
 diff --git a/js/bootstrap/renderAppShell.js b/js/bootstrap/renderAppShell.js
-index 6fc43f47d202da51d5fd5bc7a21e5ad51faa5617..658566250cbef0c7d0a689e92ba8a24789aa06e0 100644
+index 23271d9c605065300671ea090c75c19848afbeaf..a1572c2097d05a4135f7fc77207b88296a6383ae 100644
 --- a/js/bootstrap/renderAppShell.js
 +++ b/js/bootstrap/renderAppShell.js
 @@ -5,6 +5,7 @@ const APP_SHELL = `
@@ -8750,7 +8752,7 @@ index 6fc43f47d202da51d5fd5bc7a21e5ad51faa5617..658566250cbef0c7d0a689e92ba8a247
      <div id="stream" class="screen"></div>
      <div id="castDetail" class="screen"></div>
 diff --git a/js/core/player/playerControllerMethods-20-flush-progress.js b/js/core/player/playerControllerMethods-20-flush-progress.js
-index 2c1a11cb79c8dafbbc5c0c6b855f683f6e02b3fa..0c037c30b664c7cb0364b3a13ea158e047069771 100644
+index 379c259acd16e345bff55a14d830daac02bcce1f..766896027ec65cda669181e4c3d22e2b9ea0512f 100644
 --- a/js/core/player/playerControllerMethods-20-flush-progress.js
 +++ b/js/core/player/playerControllerMethods-20-flush-progress.js
 @@ -1,5 +1,6 @@
@@ -8760,7 +8762,7 @@ index 2c1a11cb79c8dafbbc5c0c6b855f683f6e02b3fa..0c037c30b664c7cb0364b3a13ea158e0
  
  export function createPlayerControllerMethods20() {
    const {
-@@ -25,6 +26,10 @@ export function createPlayerControllerMethods20() {
+@@ -28,6 +29,10 @@ export function createPlayerControllerMethods20() {
          return;
        }
  
@@ -8772,10 +8774,12 @@ index 2c1a11cb79c8dafbbc5c0c6b855f683f6e02b3fa..0c037c30b664c7cb0364b3a13ea158e0
          return this.flushCloudLibraryProgress(positionMs, durationMs, clear, active);
        }
 diff --git a/js/core/update/appUpdateService.js b/js/core/update/appUpdateService.js
-index db92e6ab4f33fe7114aff0a8132ed2ecdcc8a5cc..a7f7e06455dda1f4eb5f80e98ad3f256627774ab 100644
+index c4e85de1dd6419d5cdad481c7b2744249bde3290..20f8aff6508dc86c60a2eeff8e39441c0ff10109 100644
 --- a/js/core/update/appUpdateService.js
 +++ b/js/core/update/appUpdateService.js
-@@ -1,4 +1,6 @@
+@@ -1,6 +1,8 @@
+ import { withRequestTimeout } from "../network/requestTimeout.js";
+ 
 -const LATEST_RELEASE_URL = "https://api.github.com/repos/NuvioMedia/NuvioTVSmart/releases/latest";
 +// Live TV releases are published by dslayer6989; NuvioMedia's packages are the plain Nuvio TV
 +// app with no Live TV, so only dslayer6989's releases are ever reported.
@@ -8783,7 +8787,7 @@ index db92e6ab4f33fe7114aff0a8132ed2ecdcc8a5cc..a7f7e06455dda1f4eb5f80e98ad3f256
  const DEFAULT_TIMEOUT_MS = 8000;
  const DEFAULT_RETRY_DELAY_MS = 2000;
  const DEFAULT_MAX_ATTEMPTS = 2;
-@@ -70,6 +72,57 @@ export function parseLatestRelease(release) {
+@@ -72,6 +74,57 @@ export function parseLatestRelease(release) {
    };
  }
  
@@ -8873,10 +8877,10 @@ index 9e4c2a49077384fa46de3b096a02e909eebe38e3..729e1c4088e4297e9d0583ec9955c7d2
  
  export function accentColorForTheme(themeName) {
 diff --git a/js/data/repository/trackingScrobbleService.js b/js/data/repository/trackingScrobbleService.js
-index cbd77c635fddb49387514be8878223d9ddd2d5d6..c11f09786cb0dcee00f11f6db9312cf867db1278 100644
+index 322e932265fa5132b5129270e03406ef37531eb1..a7a0a0cf9f08bf27ee2260bc8ed97218bfef03ea 100644
 --- a/js/data/repository/trackingScrobbleService.js
 +++ b/js/data/repository/trackingScrobbleService.js
-@@ -8,20 +8,28 @@ function enabledProviders() {
+@@ -20,6 +20,11 @@ function enabledProviders() {
    return providers.filter((provider) => provider.isEnabled());
  }
  
@@ -8888,9 +8892,10 @@ index cbd77c635fddb49387514be8878223d9ddd2d5d6..c11f09786cb0dcee00f11f6db9312cf8
  export const TrackingScrobbleService = {
    isEnabled() {
      return enabledProviders().length > 0;
-   },
+@@ -27,14 +32,17 @@ export const TrackingScrobbleService = {
  
    start(context) {
+     stopped = false;
 +    if (!isTrackable(context)) return;
      enabledProviders().forEach((provider) => provider.start(context));
    },
@@ -8902,9 +8907,9 @@ index cbd77c635fddb49387514be8878223d9ddd2d5d6..c11f09786cb0dcee00f11f6db9312cf8
  
    stop(context) {
 +    if (!isTrackable(context)) return;
+     if (stopped) return;
+     stopped = true;
      enabledProviders().forEach((provider) => provider.stop(context));
-   },
- 
 diff --git a/js/livetv/liveTvGuide.js b/js/livetv/liveTvGuide.js
 new file mode 100644
 index 0000000000000000000000000000000000000000..874113661a88abb944ab109aa317aecc98b628ba
@@ -13805,16 +13810,16 @@ index 0000000000000000000000000000000000000000..88c0c88d48a0ad200c06a8e24d8a77e3
 +  document.getElementById("liveTvToast")?.classList.remove("is-visible");
 +}
 diff --git a/js/platform/tizen/tizenEngineFsService.js b/js/platform/tizen/tizenEngineFsService.js
-index 5a9c2e2302d956034680066be0a6cb5cb0365b15..416ca8e3b5401457d0da7251e68efa3091ca8156 100644
+index 7a4b1c4533bc04ffbc133c4861079c148a07719a..af7e55e89590e1ef2da1b089e64083176b378b75 100644
 --- a/js/platform/tizen/tizenEngineFsService.js
 +++ b/js/platform/tizen/tizenEngineFsService.js
-@@ -7,7 +7,8 @@ const START_TIMEOUT_MS = 12000;
- const PROBE_TIMEOUT_MS = 2500;
- const SERVICE_START_CALL_TIMEOUT_MS = 4000;
- const TIZEN_DEFAULT_OPERATION = "http://tizen.org/appcontrol/operation/default";
--const PURPOSES_ALLOWING_LEGACY_SERVICE = new Set(["p2p", "playback-proxy"]);
+@@ -15,7 +15,8 @@ const TIZEN_DEFAULT_OPERATION = "http://tizen.org/appcontrol/operation/default";
+ // Subtitle extraction is optional and falls back to native AVPlay when the
+ // service cannot start, so it may attempt the legacy path on TVs that report
+ // web.service=false. Generic callers keep the capability gate.
+-const PURPOSES_ALLOWING_LEGACY_SERVICE = new Set(["p2p", "playback-proxy", "subtitle"]);
 +// Live TV phone setup runs its page inside the same packaged service.
-+const PURPOSES_ALLOWING_LEGACY_SERVICE = new Set(["p2p", "playback-proxy", "livetv-phone-setup"]);
++const PURPOSES_ALLOWING_LEGACY_SERVICE = new Set(["p2p", "playback-proxy", "subtitle", "livetv-phone-setup"]);
  
  let startPromise = null;
  
@@ -13843,10 +13848,10 @@ index 2a2c04eb91a603249d629d4e5ee953fd4cba8236..29b13f2dbb12b90ed0260e06b7f921ff
  
  function assertAvailable() {
 diff --git a/js/ui/components/sidebarNavigationHelpers-01-root-sidebar-items.js b/js/ui/components/sidebarNavigationHelpers-01-root-sidebar-items.js
-index ac7b2fa54b143721ec7fb10284f6db122f02ea98..52d50970cb3cccc50398598438dd7dcc2b286e79 100644
+index b2f18af22ed316da30270a63aafd5625240c9e3c..ce7ba2ce8afb83395d4f6643a718cc0588331578 100644
 --- a/js/ui/components/sidebarNavigationHelpers-01-root-sidebar-items.js
 +++ b/js/ui/components/sidebarNavigationHelpers-01-root-sidebar-items.js
-@@ -22,6 +22,16 @@ export const ROOT_SIDEBAR_ITEMS = [
+@@ -24,6 +24,16 @@ export const ROOT_SIDEBAR_ITEMS = [
      iconMarkup:
        '<path d="M12 3.2 3.5 10v10.25c0 .69.56 1.25 1.25 1.25h5.5v-6.5h3.5v6.5h5.5c.69 0 1.25-.56 1.25-1.25V10L12 3.2Zm0 1.92 7 5.6v9.53h-4v-6.5H9v6.5H5v-9.53l7-5.6Z"/>'
    },
@@ -13863,7 +13868,7 @@ index ac7b2fa54b143721ec7fb10284f6db122f02ea98..52d50970cb3cccc50398598438dd7dcc
    {
      action: "gotoSearch",
      route: "search",
-@@ -63,7 +73,9 @@ export function sidebarItems(layout = {}) {
+@@ -65,7 +75,9 @@ export function sidebarItems(layout = {}) {
    if (String(layout?.discoverLocation || "in_search") !== "in_sidebar") {
      return ROOT_SIDEBAR_ITEMS;
    }
@@ -13875,21 +13880,21 @@ index ac7b2fa54b143721ec7fb10284f6db122f02ea98..52d50970cb3cccc50398598438dd7dcc
  
  export const sidebarAvatarCatalogPromises = new Map();
 diff --git a/js/ui/navigation/router.js b/js/ui/navigation/router.js
-index 5b06e406dc70caf2e40dd8da4e16f17262251962..354ef88b55bf020ea4834a510b5812e28ab1c46e 100644
+index e3c0a3b8d1a470a28cac434bdd2f5e7a68384ec5..2b6de27e26b5e4e9aa7af31e9fcc84b9d84d30c0 100644
 --- a/js/ui/navigation/router.js
 +++ b/js/ui/navigation/router.js
-@@ -26,6 +26,7 @@ import { CatalogSeeAllScreen } from "../screens/catalog/catalogSeeAllScreen.js";
- import { TmdbEntityBrowseScreen } from "../screens/tmdb/tmdbEntityBrowseScreen.js";
- import { FolderDetailScreen } from "../screens/collection/folderDetailScreen.js";
+@@ -29,6 +29,7 @@ import { FolderDetailScreen } from "../screens/collection/folderDetailScreen.js"
+ import { CollectionsScreen } from "../screens/collection/collectionsScreen.js";
+ import { CollectionEditorScreen } from "../screens/collection/collectionEditorScreen.js";
  import { PartyScreen } from "../screens/party/partyScreen.js";
 +import { LiveTvScreen } from "../../livetv/ui/liveTvScreen.js";
  import { Platform } from "../../platform/index.js";
  import { TizenCapabilities } from "../../platform/tizen/tizenCapabilities.js";
- import { RouteStateStore } from "./routeStateStore.js";
-@@ -192,7 +193,8 @@ Object.assign(Router, {
-     catalogSeeAll: CatalogSeeAllScreen,
-     tmdbEntityBrowse: TmdbEntityBrowseScreen,
+ import { markBootTiming } from "../../core/diagnostics/bootTiming.js";
+@@ -206,7 +207,8 @@ Object.assign(Router, {
      folderDetail: FolderDetailScreen,
+     collections: CollectionsScreen,
+     collectionEditor: CollectionEditorScreen,
 -    watchParty: PartyScreen
 +    watchParty: PartyScreen,
 +    liveTv: LiveTvScreen
@@ -13897,7 +13902,7 @@ index 5b06e406dc70caf2e40dd8da4e16f17262251962..354ef88b55bf020ea4834a510b5812e2
    ...createRouterMethods01(),
    ...createRouterMethods02(),
 diff --git a/js/ui/screens/home/homeScreenMethods-22-pick-initial-hero.js b/js/ui/screens/home/homeScreenMethods-22-pick-initial-hero.js
-index 4ed3c77b2ad8cbfdd12a5b567cf1e104b7d46894..3083d048d18422cedfd892fd3fb458491fd3afac 100644
+index 286c6bd8ac3e44d08cb5d4542a171298155c004e..d53054bf10b08ad22913fdbeb2bceb1c5ca88693 100644
 --- a/js/ui/screens/home/homeScreenMethods-22-pick-initial-hero.js
 +++ b/js/ui/screens/home/homeScreenMethods-22-pick-initial-hero.js
 @@ -1,4 +1,5 @@
@@ -13906,7 +13911,7 @@ index 4ed3c77b2ad8cbfdd12a5b567cf1e104b7d46894..3083d048d18422cedfd892fd3fb45849
  
  export function createHomeScreenMethods22() {
    const {
-@@ -115,7 +116,7 @@ export function createHomeScreenMethods22() {
+@@ -117,7 +118,7 @@ export function createHomeScreenMethods22() {
        const collectionRows = (Array.isArray(collections) ? collections : [])
          .map((collection) => buildCollectionHomeRow(collection))
          .filter((row) => Array.isArray(row?.result?.data?.items) && row.result.data.items.length);
@@ -13915,7 +13920,7 @@ index 4ed3c77b2ad8cbfdd12a5b567cf1e104b7d46894..3083d048d18422cedfd892fd3fb45849
        const rowMap = new Map([...catalogRows, ...collectionRows].map((row) => [row.homeCatalogKey, row]));
        const allKeys = Array.from(rowMap.keys());
        const orderedKeys = HomeCatalogStore.ensureOrderKeys(allKeys);
-@@ -135,7 +136,9 @@ export function createHomeScreenMethods22() {
+@@ -137,7 +138,9 @@ export function createHomeScreenMethods22() {
          .filter(Boolean)
          .filter((row) => !isRowDisabled(row))
          .map(applyCustomTitle);
@@ -13927,17 +13932,18 @@ index 4ed3c77b2ad8cbfdd12a5b567cf1e104b7d46894..3083d048d18422cedfd892fd3fb45849
      retryPendingCatalogRows() {
        if (this.catalogRetryInFlight) {
 diff --git a/js/ui/screens/home/homeScreenMethods-27-enrich-continue-watching.js b/js/ui/screens/home/homeScreenMethods-27-enrich-continue-watching.js
-index c55b0279108d6573d49970b016515146680b3e5f..9e8df621ee26fc41f92bd421ee23f9785b0b2781 100644
+index a4fdb2242c5989394bf7b7646860badd233f18ad..c3ec4b69f2d972f6070726fe3c398ceef45b3bdd 100644
 --- a/js/ui/screens/home/homeScreenMethods-27-enrich-continue-watching.js
 +++ b/js/ui/screens/home/homeScreenMethods-27-enrich-continue-watching.js
-@@ -1,5 +1,6 @@
- import { resolveContinueWatchingEpisodeRating } from "./continueWatchingEpisodeRating.js";
+@@ -5,6 +5,7 @@ import {
+   resolveContinueWatchingSeriesContentId
+ } from "./continueWatchingSeriesIdentity.js";
  import * as internals from "./homeScreenContext.js";
 +import { activateLiveTvHomeItem, isLiveTvHomeRow } from "../../../livetv/liveTvHomeRow.js";
  
- export function createHomeScreenMethods27() {
-   const {
-@@ -157,6 +158,7 @@ export function createHomeScreenMethods27() {
+ function continueWatchingHeroEpisodeKey(hero = {}) {
+   const id = String(hero?.contentId || hero?.id || "").trim();
+@@ -277,6 +278,7 @@ export function createHomeScreenMethods27() {
      },
      pickHeroItem(rows) {
        for (const row of rows) {
@@ -13945,7 +13951,7 @@ index c55b0279108d6573d49970b016515146680b3e5f..9e8df621ee26fc41f92bd421ee23f978
          const first = row.result?.data?.items?.[0];
          if (first) {
            return normalizeHomeRowItem(row, first);
-@@ -169,6 +171,7 @@ export function createHomeScreenMethods27() {
+@@ -289,6 +291,7 @@ export function createHomeScreenMethods27() {
        const selectedKeys = new Set(this.layoutPrefs?.heroCatalogKeys || []);
        const eligibleRows = selectedKeys.size ? (rows || []).filter((row) => selectedKeys.has(String(row?.homeCatalogKey || ""))) : rows;
        eligibleRows.forEach((row) => {
@@ -13953,16 +13959,16 @@ index c55b0279108d6573d49970b016515146680b3e5f..9e8df621ee26fc41f92bd421ee23f978
          (row?.result?.data?.items || []).slice(0, 4).forEach((item) => {
            const normalized = normalizeHomeRowItem(row, item);
            if (!normalized?.id || flat.some((entry) => entry.id === normalized.id)) {
-@@ -250,6 +253,9 @@ export function createHomeScreenMethods27() {
-         return;
+@@ -372,6 +375,9 @@ export function createHomeScreenMethods27() {
        }
        this.rememberReturnFocusForNode(node);
+       const itemType = node.dataset.itemType || node.dataset.catalogType || "movie";
 +      if (activateLiveTvHomeItem(itemId)) {
 +        return;
 +      }
+       const trailerHandoff = this.getTrailerHandoffForNode(node, { itemId, itemType });
        Router.navigate("detail", {
          itemId,
-         itemType: node.dataset.itemType || node.dataset.catalogType || "movie",
 diff --git a/js/ui/screens/library/libraryScreenMethods-07-activate-node.js b/js/ui/screens/library/libraryScreenMethods-07-activate-node.js
 index 7b3d726d3193a29c1210ae99d4afe60c3c9ceb43..bf1f3ac43bd2176d4788009d129ab85792da82f2 100644
 --- a/js/ui/screens/library/libraryScreenMethods-07-activate-node.js
@@ -13976,39 +13982,39 @@ index 7b3d726d3193a29c1210ae99d4afe60c3c9ceb43..bf1f3ac43bd2176d4788009d129ab857
          action === "gotoLibrary" ||
          action === "gotoPlugin" ||
 diff --git a/js/ui/screens/player/playerScreen.js b/js/ui/screens/player/playerScreen.js
-index b16b1f9f5612c06163bb21a1f1bfcdd8dde6b0b7..75f11d9864a0bc72b5571666902d6a4ae635e713 100644
+index 54cee3115a2002ce761a267ae84e492c64370646..429f4903a4b9dd0391ff7bf352697139618bd544 100644
 --- a/js/ui/screens/player/playerScreen.js
 +++ b/js/ui/screens/player/playerScreen.js
-@@ -74,6 +74,7 @@ import { createPlayerScreenMethods72 } from "./playerScreenMethods-72-on-key-up.
- import { createPlayerScreenMethods73 } from "./playerScreenMethods-73-cleanup.js";
+@@ -78,6 +78,7 @@ import { createPlayerScreenMethods76 } from "./playerScreenMethods-76-chapters-p
+ import { createPlayerScreenMethods77 } from "./playerScreenMethods-77-episode-options.js";
  
  import { createPlayerPartyMethods } from "./playerParty.js";
 +import { createPlayerLiveTvMethods } from "../../../livetv/liveTvPlayer.js";
  export * from "./playerScreenContext.js";
  export const PlayerScreen = {
    ...StreamInfoMethods,
-@@ -150,5 +151,6 @@ export const PlayerScreen = {
-   ...createPlayerScreenMethods71(),
-   ...createPlayerScreenMethods72(),
-   ...createPlayerScreenMethods73(),
+@@ -158,5 +159,6 @@ export const PlayerScreen = {
+   ...createPlayerScreenMethods75(),
+   ...createPlayerScreenMethods76(),
+   ...createPlayerScreenMethods77(),
 -  ...createPlayerPartyMethods()
 +  ...createPlayerPartyMethods(),
 +  ...createPlayerLiveTvMethods()
  };
 diff --git a/js/ui/screens/player/playerScreenMethods-01-mount.js b/js/ui/screens/player/playerScreenMethods-01-mount.js
-index 970f3752671e99f7d672ffcf17e3c4370ce37e02..d4660a7a37eca50971fb58d3b898b22485917f15 100644
+index 5d93ab950a480ae829c92134345700ae3fd83ef0..940380de6f6d72170b91fef199e07850557d6ff0 100644
 --- a/js/ui/screens/player/playerScreenMethods-01-mount.js
 +++ b/js/ui/screens/player/playerScreenMethods-01-mount.js
-@@ -74,6 +74,7 @@ export function createPlayerScreenMethods01() {
+@@ -88,6 +88,7 @@ export function createPlayerScreenMethods01() {
          }
        }
        this.params = params;
 +      this.liveTvOnMount(params);
        this.streamLinkCacheProfileId = activeStreamLinkProfile();
-       this.trackPreferenceContentId = this.getTrackPreferenceContentId();
-       this.subtitleDelayPreferenceVideoId = this.getSubtitleDelayPreferenceVideoId();
+       // Android: a link reopened from the reuse-last-link cache is fetched again after an error.
+       this.linkCacheSourceUrl = params?.fromLinkCache ? String(params.streamUrl || "").trim() || null : null;
 diff --git a/js/ui/screens/player/playerScreenMethods-07-build-subtitle-lookup-context.js b/js/ui/screens/player/playerScreenMethods-07-build-subtitle-lookup-context.js
-index 129cd62b79f1c87962408669c76fe6140c998ecb..870ae8736b3d3614911efc0147ec82fe3f79882a 100644
+index 363c3e93efac6a9d01c1837bc91861f733d2dea5..c9954054542b843bf1971b0f5d0fe0aaac421915 100644
 --- a/js/ui/screens/player/playerScreenMethods-07-build-subtitle-lookup-context.js
 +++ b/js/ui/screens/player/playerScreenMethods-07-build-subtitle-lookup-context.js
 @@ -1,5 +1,6 @@
@@ -14016,9 +14022,9 @@ index 129cd62b79f1c87962408669c76fe6140c998ecb..870ae8736b3d3614911efc0147ec82fe
  /* eslint-disable no-unused-vars */
 +import { isLiveTvItemType } from "../../../livetv/liveTvItemType.js";
  import * as internals from "./playerScreenContext.js";
- 
- export function createPlayerScreenMethods07() {
-@@ -258,6 +259,7 @@ export function createPlayerScreenMethods07() {
+ import { fetchMatroskaChapters, isMatroskaSource } from "../../../data/repository/matroskaChapters.js";
+ import { fetchMp4Chapters, isMp4Source } from "../../../data/repository/mp4Chapters.js";
+@@ -281,6 +282,7 @@ export function createPlayerScreenMethods07() {
          contentId: String(this.params?.itemId || identity.imdbId || ""),
          videoId: String(this.params?.videoId || this.params?.playerVideoId || ""),
          contentType: isSeriesItemType(identity.itemType) ? "series" : "movie",
@@ -14027,10 +14033,10 @@ index 129cd62b79f1c87962408669c76fe6140c998ecb..870ae8736b3d3614911efc0147ec82fe
          tmdbId: identity.tmdbId || null,
          traktId: identity.traktId || null,
 diff --git a/js/ui/screens/player/playerScreenMethods-17-get-web-header-restricted-stream-message.js b/js/ui/screens/player/playerScreenMethods-17-get-web-header-restricted-stream-message.js
-index f9b068de9de2907d855c6a1cf5e126684720c58d..bb00b1922c2c1813ebd6c6729dc2b4cde44e7959 100644
+index 2ec4fc55c3143894e335afa0eca4d9b480ea8735..492987d8af250d6c3615780d9597d1791fcdaa4a 100644
 --- a/js/ui/screens/player/playerScreenMethods-17-get-web-header-restricted-stream-message.js
 +++ b/js/ui/screens/player/playerScreenMethods-17-get-web-header-restricted-stream-message.js
-@@ -152,6 +152,10 @@ export function createPlayerScreenMethods17() {
+@@ -170,6 +170,10 @@ export function createPlayerScreenMethods17() {
          details = null
        } = {}
      ) {
@@ -14038,70 +14044,62 @@ index f9b068de9de2907d855c6a1cf5e126684720c58d..bb00b1922c2c1813ebd6c6729dc2b4cd
 +      if (reason !== "live-tv-sources-exhausted" && this.liveTvTryNextSource(reason || "startup-error")) {
 +        return;
 +      }
-       this.startupErrorMessage = String(message || "").trim() || t("player_error_playback_fallback", {}, "Playback error");
-       this.startupErrorMediaCode = Number(mediaErrorCode || 0);
-       this.startupErrorDetails = Array.isArray(details)
+       // A link that has likely expired is fetched again, and a failed auto-selected
+       // source falls back to the next matching one, before the error is shown.
+       const errorOptions = {
 diff --git a/js/ui/screens/player/playerScreenMethods-21-resolve-next-episode-info.js b/js/ui/screens/player/playerScreenMethods-21-resolve-next-episode-info.js
-index fc6742f0de646098273a4721d0cd0cb794734464..98fc112da295eb109930bace852e26cdf9badfbc 100644
+index 2af81dfba2a40fd2f51f84cdc13fd801681be768..aabc6640cb9d433980c8ca542fa842a8a23eac52 100644
 --- a/js/ui/screens/player/playerScreenMethods-21-resolve-next-episode-info.js
 +++ b/js/ui/screens/player/playerScreenMethods-21-resolve-next-episode-info.js
-@@ -272,20 +272,25 @@ export function createPlayerScreenMethods21() {
-       } catch (_) {
-         // Route cleanup will make a second best-effort stop if native teardown throws.
-       }
-+      // Live TV goes back to wherever the channel was started (the guide or Home).
-+      const liveTvReturn = this.liveTvReturnRoute?.() || null;
-       const shouldReturnToLibrary = !forceDetail && this.params?.returnToLibraryOnBack === true;
-       const shouldReturnToHome = !forceDetail && this.params?.returnToHomeOnBack === true;
-       const shouldReturnToStream = !shouldReturnToLibrary && !shouldReturnToHome && !forceDetail && this.shouldReturnToStreamOnBack();
--      const targetRoute = shouldReturnToHome
--        ? "home"
--        : shouldReturnToLibrary
--          ? "library"
--          : shouldReturnToStream
--            ? "stream"
--            : this.params?.itemId
--              ? "detail"
--              : "home";
--      const targetParams =
--        targetRoute === "library"
-+      const targetRoute = liveTvReturn
-+        ? liveTvReturn.route
-+        : shouldReturnToHome
-+          ? "home"
-+          : shouldReturnToLibrary
-+            ? "library"
-+            : shouldReturnToStream
-+              ? "stream"
-+              : this.params?.itemId
-+                ? "detail"
-+                : "home";
-+      const targetParams = liveTvReturn
-+        ? liveTvReturn.params
-+        : targetRoute === "library"
-           ? {}
-           : targetRoute === "stream"
-             ? streamParams
+@@ -289,10 +289,14 @@ export function createPlayerScreenMethods21() {
+         } catch (_) {
+           // Route cleanup will make a second best-effort stop if native teardown throws.
+         }
++        // Live TV goes back to wherever the channel was started (the guide or Home).
++        const liveTvReturn = this.liveTvReturnRoute?.() || null;
+         const shouldReturnToLibrary = !forceDetail && this.params?.returnToLibraryOnBack === true;
+         const shouldReturnToHome = !forceDetail && this.params?.returnToHomeOnBack === true;
+         const shouldReturnToStream = !shouldReturnToLibrary && !shouldReturnToHome && !forceDetail && this.shouldReturnToStreamOnBack();
+-        const targetRoute = shouldReturnToHome
++        const targetRoute = liveTvReturn
++          ? liveTvReturn.route
++          : shouldReturnToHome
+           ? "home"
+           : shouldReturnToLibrary
+             ? "library"
+@@ -301,8 +305,9 @@ export function createPlayerScreenMethods21() {
+               : this.params?.itemId
+                 ? "detail"
+                 : "home";
+-        const targetParams =
+-          targetRoute === "library"
++        const targetParams = liveTvReturn
++          ? liveTvReturn.params
++          : targetRoute === "library"
+             ? {}
+             : targetRoute === "stream"
+               ? streamParams
 diff --git a/js/ui/screens/player/playerScreenMethods-70-on-pointer-activate.js b/js/ui/screens/player/playerScreenMethods-70-on-pointer-activate.js
-index 40f36d92171a2d5f5673717f57dae291234ed886..76be0ead7a2e3481a764aa0f80f4282f25937ad2 100644
+index 3c0f9dd6cc3bd9e2f764ec4e6a78286427193b50..1882b57ec1a6613780de3b334342d36b282f7d90 100644
 --- a/js/ui/screens/player/playerScreenMethods-70-on-pointer-activate.js
 +++ b/js/ui/screens/player/playerScreenMethods-70-on-pointer-activate.js
-@@ -193,6 +193,9 @@ export function createPlayerScreenMethods70() {
-       );
-     },
-     consumeBackRequest() {
+@@ -213,6 +213,10 @@ export function createPlayerScreenMethods70() {
+         this.closeStreamInfo();
+         return true;
+       }
++      // Live TV: Back closes the channel list before leaving the player.
 +      if (this.liveTvConsumeBack()) {
 +        return true;
 +      }
-       if (this.isStartupErrorVisible()) {
-         if (this.navigateBackToStreamScreen()) {
-           return true;
+       if (this.chaptersPanelVisible) {
+         this.closeChaptersPanel();
+         return true;
 diff --git a/js/ui/screens/player/playerScreenMethods-71-on-key-down.js b/js/ui/screens/player/playerScreenMethods-71-on-key-down.js
-index b8ead2770a15bc70474722ba08abbe330bdeeecc..474c5fe4a21d78fa8cc97c2123a7b69dd17a9086 100644
+index f005cf960ef9379006c4304bbd1bdc8d87fc4acc..321cd551d6d2633105b9673ec9f49d99ec21e423 100644
 --- a/js/ui/screens/player/playerScreenMethods-71-on-key-down.js
 +++ b/js/ui/screens/player/playerScreenMethods-71-on-key-down.js
-@@ -9,6 +9,9 @@ export function createPlayerScreenMethods71() {
-     async onKeyDown(event) {
+@@ -13,6 +13,9 @@ export function createPlayerScreenMethods71() {
+       }
        const keyCode = Number(event?.keyCode || 0);
        const isBackKey = isBackEvent(event);
 +      if (!isBackKey && this.liveTvHandleKey(event)) {
@@ -14111,22 +14109,22 @@ index b8ead2770a15bc70474722ba08abbe330bdeeecc..474c5fe4a21d78fa8cc97c2123a7b69d
          event?.preventDefault?.();
          event?.stopPropagation?.();
 diff --git a/js/ui/screens/player/playerScreenMethods-73-cleanup.js b/js/ui/screens/player/playerScreenMethods-73-cleanup.js
-index 25bfb1bf9d065c4e2144bcc3e112dfef8c5e6985..1d3068ea6870aed4a4d9ba6e165a58d60dc472cd 100644
+index 9a71401f2c8eb2b026c321f72ca2a85107f8dd51..87bba83471d77056f3325cdd2d3cb772457fc356 100644
 --- a/js/ui/screens/player/playerScreenMethods-73-cleanup.js
 +++ b/js/ui/screens/player/playerScreenMethods-73-cleanup.js
-@@ -6,6 +6,7 @@ export function createPlayerScreenMethods73() {
- 
-   return {
+@@ -13,6 +13,7 @@ export function createPlayerScreenMethods73() {
+       }
+     },
      cleanup() {
 +      this.liveTvOnCleanup();
        this.closeStreamInfo({ restore: false });
-       // Android stopAndRelease(): read the position before playback is torn down.
+       this.stopTrackingBeforeTeardown();
        try {
 diff --git a/js/ui/screens/player/playerVideoEventHandlers.js b/js/ui/screens/player/playerVideoEventHandlers.js
-index 06e36d0bb25d9430a42fedea4cf6c5c31a4a0f34..6bd01bad5d253381337a7a4c99947f2c8217fc3d 100644
+index 3fe5bda0aa603931b800c40db9eaa6e302e0960e..3a21b7028d0d84f4d8862ff46431fbd0c4b5e008 100644
 --- a/js/ui/screens/player/playerVideoEventHandlers.js
 +++ b/js/ui/screens/player/playerVideoEventHandlers.js
-@@ -255,6 +255,10 @@ export function createPlayerVideoEventHandlers(video, isTizenAvPlayPlayback) {
+@@ -280,6 +280,10 @@ export function createPlayerVideoEventHandlers(video, isTizenAvPlayPlayback) {
        return;
      }
  
@@ -14134,14 +14132,14 @@ index 06e36d0bb25d9430a42fedea4cf6c5c31a4a0f34..6bd01bad5d253381337a7a4c99947f2c
 +      return;
 +    }
 +
+     if (this.tryServerPlaybackFallback?.(currentSourceCandidate)) return;
      this.markPlaybackSourceFailed(this.activePlaybackUrl);
  
-     this.clearPlaybackStallGuard();
 diff --git a/js/ui/screens/settings/settingsScreenContextDependenciesSources.js b/js/ui/screens/settings/settingsScreenContextDependenciesSources.js
-index 1e1138160b5d229f32bf2633528d1b2c81d62cb2..66dcb694c1778823d1896113ea92981f38d12453 100644
+index 56b1e86658d3ad37c19e46398f8037836fd6c24e..00ca1502b39018ecfc1161b24c295df17d4dbdc9 100644
 --- a/js/ui/screens/settings/settingsScreenContextDependenciesSources.js
 +++ b/js/ui/screens/settings/settingsScreenContextDependenciesSources.js
-@@ -136,9 +136,9 @@ export {
+@@ -147,9 +147,9 @@ export {
  
  export { renderLoadingIndicator } from "../../components/loadingIndicator.js";
  
@@ -14155,7 +14153,7 @@ index 1e1138160b5d229f32bf2633528d1b2c81d62cb2..66dcb694c1778823d1896113ea92981f
  export {
    SETTINGS_UI_STATE_KEY,
 diff --git a/js/ui/screens/settings/settingsScreenHelpers-01-settings-ui-state-key.js b/js/ui/screens/settings/settingsScreenHelpers-01-settings-ui-state-key.js
-index b0d348613a306b28e436702412177dbef9621898..5bd653e13730c4e8d52ce978cbbcaeba041f0c7a 100644
+index 4c4008c05a11cd0760df063f85a5af00ddd5eb78..83c81f12293c2ec108fc61d85320bd623d3bb018 100644
 --- a/js/ui/screens/settings/settingsScreenHelpers-01-settings-ui-state-key.js
 +++ b/js/ui/screens/settings/settingsScreenHelpers-01-settings-ui-state-key.js
 @@ -130,11 +130,8 @@ import {
@@ -14182,7 +14180,7 @@ index b0d348613a306b28e436702412177dbef9621898..5bd653e13730c4e8d52ce978cbbcaeba
  
  export const FONT_OPTIONS = [
 diff --git a/js/ui/screens/settings/settingsScreenHelpers-02-available-languages.js b/js/ui/screens/settings/settingsScreenHelpers-02-available-languages.js
-index be228d67abd140484b6d753a87537d39e665ff63..883c13473f0bf16a066f45aa6c4a5b8dd65081ac 100644
+index dde448254d65bf9bcfca799ae6a9ef09de6863e0..52520f52c71ff836b6836ec5dfe3333c03e214a7 100644
 --- a/js/ui/screens/settings/settingsScreenHelpers-02-available-languages.js
 +++ b/js/ui/screens/settings/settingsScreenHelpers-02-available-languages.js
 @@ -128,10 +128,6 @@ import {
@@ -14197,7 +14195,7 @@ index be228d67abd140484b6d753a87537d39e665ff63..883c13473f0bf16a066f45aa6c4a5b8d
  
  export const AVAILABLE_LANGUAGES = [
 diff --git a/js/ui/screens/settings/settingsScreenHelpers-03-clamp-subtitle-text-opacity.js b/js/ui/screens/settings/settingsScreenHelpers-03-clamp-subtitle-text-opacity.js
-index 57df0289e6cb0e44f57da5b34582d3302d668cdf..4424ced1faf68dfe8457509b9d26b121de1d2f24 100644
+index b42e62c6ab6febb0b5c618bfc48adaf81f096831..90ac21294e813965e538cc250e11b8941cdf8593 100644
 --- a/js/ui/screens/settings/settingsScreenHelpers-03-clamp-subtitle-text-opacity.js
 +++ b/js/ui/screens/settings/settingsScreenHelpers-03-clamp-subtitle-text-opacity.js
 @@ -128,10 +128,6 @@ import {
@@ -14211,7 +14209,7 @@ index 57df0289e6cb0e44f57da5b34582d3302d668cdf..4424ced1faf68dfe8457509b9d26b121
  import { AVAILABLE_LANGUAGES } from "./settingsScreenHelpers-02-available-languages.js";
  
  export function clampSubtitleTextOpacity(value) {
-@@ -310,6 +306,7 @@ export const SECTION_META = [
+@@ -312,6 +308,7 @@ export const SECTION_META = [
      subtitleKey: "settings.sections.contentDiscovery.subtitle",
      subtitle: "Add-ons, plugins, catalogs, and discovery sources"
    },
@@ -14219,7 +14217,7 @@ index 57df0289e6cb0e44f57da5b34582d3302d668cdf..4424ced1faf68dfe8457509b9d26b121
    {
      id: "plugins",
      labelKey: "settings.sections.plugins.label",
-@@ -355,6 +352,7 @@ export const SECTION_ICONS = {
+@@ -357,6 +354,7 @@ export const SECTION_ICONS = {
    appearance: "palette",
    layout: "grid_view",
    contentDiscovery: "explore",
@@ -14273,7 +14271,7 @@ index fe4e80615817791fd72a9a213791c8da8167195c..a9832c8d01168edca6814ab29a49c6ac
  
  export function debridRuleRows(preferences = {}) {
 diff --git a/js/ui/screens/settings/settingsScreenHelpers-07-normalize-tmdb-language-code.js b/js/ui/screens/settings/settingsScreenHelpers-07-normalize-tmdb-language-code.js
-index 5347779f27371c5f517cf97b6a4e55106ee3a02c..327f917c25481139053e24aa332c60b70eed0494 100644
+index 83a9af776baf8a8efc8aa803acce5ac86183d727..7a0591b55df85bf39c68ec3a53e406869a6adf27 100644
 --- a/js/ui/screens/settings/settingsScreenHelpers-07-normalize-tmdb-language-code.js
 +++ b/js/ui/screens/settings/settingsScreenHelpers-07-normalize-tmdb-language-code.js
 @@ -128,10 +128,6 @@ import {
@@ -14288,7 +14286,7 @@ index 5347779f27371c5f517cf97b6a4e55106ee3a02c..327f917c25481139053e24aa332c60b7
  import { translateOptionLabel, t, clamp } from "./settingsScreenHelpers-04-row-icons.js";
  import { PREFERRED_SUBTITLE_LANGUAGE_OPTIONS } from "./settingsScreenHelpers-02-available-languages.js";
 diff --git a/js/ui/screens/settings/settingsScreenHelpers-08-update-settings-scroll-indicators.js b/js/ui/screens/settings/settingsScreenHelpers-08-update-settings-scroll-indicators.js
-index 2d33ee0ccac9459167e48163a32fca5ae08f7168..b4eb91ae0cce8f312bd25859e1cf3437f81f1176 100644
+index d68842d92ce648034c2c19ec33515b2b60f1421f..460a1f32ec507afdf43cd79b981c7539a50a4ceb 100644
 --- a/js/ui/screens/settings/settingsScreenHelpers-08-update-settings-scroll-indicators.js
 +++ b/js/ui/screens/settings/settingsScreenHelpers-08-update-settings-scroll-indicators.js
 @@ -129,10 +129,6 @@ import {
@@ -14303,10 +14301,10 @@ index 2d33ee0ccac9459167e48163a32fca5ae08f7168..b4eb91ae0cce8f312bd25859e1cf3437
  import { SECTION_META } from "./settingsScreenHelpers-03-clamp-subtitle-text-opacity.js";
  import { arePluginsSupported } from "./settingsScreenHelpers-04-row-icons.js";
 diff --git a/js/ui/screens/settings/settingsScreenHelpers-09-update-settings-marquee-targets.js b/js/ui/screens/settings/settingsScreenHelpers-09-update-settings-marquee-targets.js
-index 1f863538436b755d6010759cb8390db09375c173..53c801ddc3a0b5149e53b393224cb79b248ef2d9 100644
+index 8b90a6c3bb6f97245763fb2ac2926dafe8c68b11..070e5927ece09bcf5abe815e90ada047a06b5705 100644
 --- a/js/ui/screens/settings/settingsScreenHelpers-09-update-settings-marquee-targets.js
 +++ b/js/ui/screens/settings/settingsScreenHelpers-09-update-settings-marquee-targets.js
-@@ -128,10 +128,6 @@ import {
+@@ -129,10 +129,6 @@ import {
  
  import { renderLoadingIndicator } from "../../components/loadingIndicator.js";
  
@@ -14318,7 +14316,7 @@ index 1f863538436b755d6010759cb8390db09375c173..53c801ddc3a0b5149e53b393224cb79b
    SETTINGS_MARQUEE_VELOCITY_PX_PER_SECOND,
    SETTINGS_RAIL_SCROLL_TARGET_RATIO,
 diff --git a/js/ui/screens/settings/settingsScreenHelpers-10-create-default-expanded-state.js b/js/ui/screens/settings/settingsScreenHelpers-10-create-default-expanded-state.js
-index ea3621d55f46b3a3f03891765ef9f992ce50620e..566aa68ef8c6fc177c75aed227a3520c27dce1b0 100644
+index ecfc6d4e1d41acd8e4dd8e05deb655abd9fb33c6..ae35e33ba0bd413c6bebc096f5e0bf0f451d71af 100644
 --- a/js/ui/screens/settings/settingsScreenHelpers-10-create-default-expanded-state.js
 +++ b/js/ui/screens/settings/settingsScreenHelpers-10-create-default-expanded-state.js
 @@ -128,10 +128,6 @@ import {
@@ -14333,7 +14331,7 @@ index ea3621d55f46b3a3f03891765ef9f992ce50620e..566aa68ef8c6fc177c75aed227a3520c
  
  export function createDefaultExpandedState(sectionId) {
 diff --git a/js/ui/screens/settings/settingsScreenMethods-01-get-current-rail-scroll-top.js b/js/ui/screens/settings/settingsScreenMethods-01-get-current-rail-scroll-top.js
-index b52c58991a74ac533faa71a43caf1f58191766af..e9e3e1e85f296ef90d553fd54dcce2036a54fbed 100644
+index 95cb65e44e149bd31c95b767d2facdbdab35f002..511b51f224c09f9efbd716ee0c78ba63a5ef7002 100644
 --- a/js/ui/screens/settings/settingsScreenMethods-01-get-current-rail-scroll-top.js
 +++ b/js/ui/screens/settings/settingsScreenMethods-01-get-current-rail-scroll-top.js
 @@ -1,3 +1,4 @@
@@ -14341,7 +14339,7 @@ index b52c58991a74ac533faa71a43caf1f58191766af..e9e3e1e85f296ef90d553fd54dcce203
  /* eslint-disable no-unused-vars */
  import * as internals from "./settingsScreenContext.js";
  
-@@ -106,6 +107,16 @@ export function createSettingsScreenMethods01() {
+@@ -107,6 +108,16 @@ export function createSettingsScreenMethods01() {
            ? this.navIndex
            : SECTION_META.findIndex((section) => section.id === this.activeSection);
        this.contentFocusKey = persistedUiState.contentFocusKey || this.contentFocusKey || null;
@@ -14358,10 +14356,11 @@ index b52c58991a74ac533faa71a43caf1f58191766af..e9e3e1e85f296ef90d553fd54dcce203
        this.appearanceThemeFocusKey = persistedUiState.appearanceThemeFocusKey || this.appearanceThemeFocusKey || null;
        this.pluginDraft = this.pluginDraft || "";
        this.integrationView = persistedUiState.integrationView || this.integrationView || "hub";
-@@ -133,6 +144,13 @@ export function createSettingsScreenMethods01() {
+@@ -140,6 +151,14 @@ export function createSettingsScreenMethods01() {
+       if (!this.isMounted || mountToken !== this.settingsMountToken || (Router?.getCurrent && Router.getCurrent() !== "settings")) {
+         return;
        }
-       await this.render({ refreshModel: false });
-       this.isMounted = true;
++      // Live TV: Settings can be opened with an action, such as "Set up with your phone".
 +      if (this.pendingLiveTvAction) {
 +        const action = this.pendingLiveTvAction;
 +        this.pendingLiveTvAction = null;
@@ -14373,7 +14372,7 @@ index b52c58991a74ac533faa71a43caf1f58191766af..e9e3e1e85f296ef90d553fd54dcce203
          if (!this.isMounted || !this.model) return;
          const previous = this.model.memberAccess || {};
 diff --git a/js/ui/screens/settings/settingsScreenMethods-12-render-trakt-stats-strip.js b/js/ui/screens/settings/settingsScreenMethods-12-render-trakt-stats-strip.js
-index cbac1768fa011b0f014610c26174970d90b26f81..7dfcd6bd69182cb85c1ecef053bfce9f2439c7c2 100644
+index d445ee0525d92b5e633bc796a44e9c986932f596..12baa41275933fcf930a4fdc24253fae7fcc8e9e 100644
 --- a/js/ui/screens/settings/settingsScreenMethods-12-render-trakt-stats-strip.js
 +++ b/js/ui/screens/settings/settingsScreenMethods-12-render-trakt-stats-strip.js
 @@ -1,3 +1,4 @@
@@ -14431,10 +14430,10 @@ index cbac1768fa011b0f014610c26174970d90b26f81..7dfcd6bd69182cb85c1ecef053bfce9f
        if (section.id === "integration") return this.renderIntegrationSection(model);
        if (section.id === "streams") return this.renderStreamsSection(model);
 diff --git a/js/ui/screens/settings/settingsScreenMethods-14-activate-focused.js b/js/ui/screens/settings/settingsScreenMethods-14-activate-focused.js
-index 18eb04265ae7ada7fe6a1d2fb2acd4ec8e5da015..6df1fab8ffdb3a9dc5293836209b21a891c4e3c8 100644
+index 593dac97152f1d3fd9b615b7917f6d9b5be6ba5d..32c6c3a75724f2dfa5488ab07088cc19f4950e31 100644
 --- a/js/ui/screens/settings/settingsScreenMethods-14-activate-focused.js
 +++ b/js/ui/screens/settings/settingsScreenMethods-14-activate-focused.js
-@@ -341,6 +341,12 @@ export function createSettingsScreenMethods14() {
+@@ -391,6 +391,12 @@ export function createSettingsScreenMethods14() {
          void this.render({ refreshModel: false });
          return true;
        }
@@ -14490,7 +14489,7 @@ index 1d6903dbaafc883df8242230d798efd7124371b1..1a31adafd7768c489ec2ae0790c810a0
  
  export const ThemeColors = {
 diff --git a/js/ui/theme/themeManager.js b/js/ui/theme/themeManager.js
-index 4d762d7a040c02b1b1a90d37f96587faed6674cd..1980ae72b99c2a196f0be2f1e3239e9113b740bc 100644
+index b942e846b95d6482f895c8ca25d5ccc9743d4005..07e296e1bba8acf16274b80a69fee0f7097fbc73 100644
 --- a/js/ui/theme/themeManager.js
 +++ b/js/ui/theme/themeManager.js
 @@ -5,6 +5,7 @@ import { syncBrandWordmarks } from "../components/brandWordmark.js";
@@ -14501,10 +14500,10 @@ index 4d762d7a040c02b1b1a90d37f96587faed6674cd..1980ae72b99c2a196f0be2f1e3239e91
  
  const FONT_STACKS = {
    INTER: '"Inter", "Segoe UI", Arial, sans-serif',
-@@ -225,6 +226,7 @@ export const ThemeManager = {
-       FONT_STACKS[String(theme.fontFamily || "INTER").toUpperCase()] || FONT_STACKS.INTER
-     );
-     document.documentElement.dataset.nuvioTheme = themeName;
+@@ -234,6 +235,7 @@ export const ThemeManager = {
+     if (document.documentElement.dataset.nuvioTheme !== themeName) {
+       document.documentElement.dataset.nuvioTheme = themeName;
+     }
 +    applyLiveTvTheme(themeName, colors);
      syncBrandWordmarks(themeName);
      syncLoadingIndicatorPalette(colors);
@@ -14552,10 +14551,10 @@ index 44ea9cbbdb8e6ac71447ceaebfa38c626b78142e..b748e7186f853f45fdcf627e40ae8f22
    webOsChromiumVersion: 68,
    webOsServiceNodeVersion: 8
 diff --git a/scripts/package-tizen.mjs b/scripts/package-tizen.mjs
-index d1a24e15112b273799c98192cc0f846904996d0f..5ef05c9c3435e0054bbc7cced64b2c7cdb22c698 100644
+index 4cc086aa29c3ec3c37904e7097e6e99a0049bc5b..8370769f9797cc3b655fa18681689c19aee22516 100644
 --- a/scripts/package-tizen.mjs
 +++ b/scripts/package-tizen.mjs
-@@ -19,10 +19,10 @@ const requireConfiguredRuntimeEnv = /^(1|true|yes|on)$/i.test(
+@@ -20,10 +20,10 @@ const requireConfiguredRuntimeEnv = /^(1|true|yes|on)$/i.test(
    String(process.env.NUVIO_REQUIRE_LOCAL_PROPERTIES || "")
  );
  
@@ -14570,7 +14569,7 @@ index d1a24e15112b273799c98192cc0f846904996d0f..5ef05c9c3435e0054bbc7cced64b2c7c
  const tizenEngineFsServiceRelativePath = "services/tizen/enginefs-service.js";
  const tizenEngineFsRuntimeDirRelativePath = "services/tizen/runtime";
  const tizenPluginServiceRelativePath = "services/tizen/plugin-service.js";
-@@ -218,7 +218,13 @@ if (tvInput && typeof tvInput.registerKey === "function") {
+@@ -227,7 +227,13 @@ if (tvInput && typeof tvInput.registerKey === "function") {
      "MediaFastForward",
      "MediaRewind",
      "MediaTrackPrevious",
@@ -14585,7 +14584,7 @@ index d1a24e15112b273799c98192cc0f846904996d0f..5ef05c9c3435e0054bbc7cced64b2c7c
    ].forEach(function registerKey(keyName) {
      try {
        tvInput.registerKey(keyName);
-@@ -268,6 +274,11 @@ async function stageTizenEngineFsService() {
+@@ -278,6 +284,11 @@ async function stageTizenEngineFsService() {
        path.join(rootDir, "services", "tizen", "runtime"),
        path.join(stagingDir, tizenEngineFsRuntimeDirRelativePath),
        { recursive: true }
@@ -14598,10 +14597,10 @@ index d1a24e15112b273799c98192cc0f846904996d0f..5ef05c9c3435e0054bbc7cced64b2c7c
    ]);
    // The source runtime keeps a small alias so it can be tested in-place. A
 diff --git a/scripts/package-webos.mjs b/scripts/package-webos.mjs
-index 47986be0d01574174149a642b51d577f7be5007c..a2ca9763dd5d7a7143afea4abe17c55724e54d5d 100644
+index 905511f7297d3046a18c06918f5e545c04517475..453d0d37eb80266822a630cffa5ff2aa85387958 100644
 --- a/scripts/package-webos.mjs
 +++ b/scripts/package-webos.mjs
-@@ -15,12 +15,12 @@ const distDir = path.join(rootDir, "dist");
+@@ -15,16 +15,17 @@ const distDir = path.join(rootDir, "dist");
  const cacheDir = path.join(rootDir, ".cache");
  const stagingDir = path.join(cacheDir, "webos-package");
  const appStageDir = path.join(stagingDir, "app");
@@ -14611,25 +14610,39 @@ index 47986be0d01574174149a642b51d577f7be5007c..a2ca9763dd5d7a7143afea4abe17c557
 +const pluginServiceStageDir = path.join(stagingDir, "com.wgdively.nuvio.livetv.plugin.service");
  
 -const appName = "Nuvio TV";
++const appName = "Nuvio Live TV";
++const appId = "com.wgdively.nuvio.livetv";
+ // LG recommends uploading two packages: 1920x1080 for UHD models and 1280x720
+ // for Full HD models, whose graphics canvas stops at 1280x720.
+ const DEFAULT_RESOLUTION = "1920x1080";
+ const SUPPORTED_RESOLUTIONS = new Set([DEFAULT_RESOLUTION, "1280x720"]);
 -const webOsServiceId = "space.nuvio.webos.service";
 -const webOsPluginServiceId = "space.nuvio.webos.plugin.service";
-+const appName = "Nuvio Live TV";
 +const webOsServiceId = "com.wgdively.nuvio.livetv.service";
 +const webOsPluginServiceId = "com.wgdively.nuvio.livetv.plugin.service";
  const webOsServiceSourceDir = path.join(rootDir, "services", "webos");
  const webOsPluginServiceSourceDir = path.join(rootDir, "services", "webos", "plugin");
  const webOsRuntimeScriptPath = "assets/libs/webOSTV.js";
-@@ -328,7 +328,7 @@ async function packageWebOs() {
-     ]);
-   } catch (error) {
-     const { version } = await readAppMetadata();
--    const expectedIpk = path.join(rootDir, `space.nuvio.webos_${version}_all.ipk`);
-+    const expectedIpk = path.join(rootDir, `com.wgdively.nuvio.livetv_${version}_all.ipk`);
-     if (await pathExists(expectedIpk)) {
-       console.warn(
-         `ares-package exited with an error, but ${expectedIpk} was created successfully. Continuing.`
+@@ -347,7 +348,7 @@ async function packageWebOs(resolution) {
+     await rm(outputDir, { recursive: true, force: true });
+     await mkdir(outputDir, { recursive: true });
+   }
+-  const packagedIpk = path.join(outputDir, `space.nuvio.webos_${version}_all.ipk`);
++  const packagedIpk = path.join(outputDir, `${appId}_${version}_all.ipk`);
+   try {
+     await runWebOsToolsBinary("ares-package", [
+       appStageDir,
+@@ -369,7 +370,7 @@ async function packageWebOs(resolution) {
+   if (outputDir === rootDir) {
+     return;
+   }
+-  const resolutionIpk = path.join(rootDir, `space.nuvio.webos_${version}_${resolution}_all.ipk`);
++  const resolutionIpk = path.join(rootDir, `${appId}_${version}_${resolution}_all.ipk`);
+   await rename(packagedIpk, resolutionIpk);
+   console.log(`webOS ${resolution} package: ${resolutionIpk}`);
+ }
 diff --git a/scripts/sync-wrapper.mjs b/scripts/sync-wrapper.mjs
-index bcf376b0e66023d254f5a265f40b5f8d9e7a7d87..ab4e32dd12dd3d5d2810e9f4137abb1248f6466c 100644
+index c8e4b3a1f1f0bf4947348be29c04a4c9a7fbb3ff..e28c07b889da2ae174d42dfb45830ad03c9e6f26 100644
 --- a/scripts/sync-wrapper.mjs
 +++ b/scripts/sync-wrapper.mjs
 @@ -9,12 +9,12 @@ import { writeRuntimeEnvScriptFile } from "./envProperties.mjs";
@@ -15190,10 +15203,10 @@ index 0000000000000000000000000000000000000000..09f80a1ebff59aad0301f154b3f62c95
 +
 +module.exports = { start: start, stop: stop, read: read, control: control };
 diff --git a/services/plugin-http.cjs b/services/plugin-http.cjs
-index 5552e14a87a8e0f972088a8472a464a0c71bbfc7..ff187683deaaf82cbd21d984b418df5ea909fa20 100644
+index 3d10c8a9790966a86dbe4d31104fbeacdc10cea1..4cafb3ecd2fdcca27d11a46619d54f4f6be7e7cc 100644
 --- a/services/plugin-http.cjs
 +++ b/services/plugin-http.cjs
-@@ -1182,6 +1182,28 @@ function createPluginHttpServer({ port = 2711, logger = console, trace } = {}) {
+@@ -1342,6 +1342,28 @@ function createPluginHttpServer(options) {
        response.end();
        return;
      }
@@ -15223,13 +15236,13 @@ index 5552e14a87a8e0f972088a8472a464a0c71bbfc7..ff187683deaaf82cbd21d984b418df5e
        readBody(request, function (bodyError, payload) {
          if (bodyError) return send(response, 400, { returnValue: false });
 diff --git a/services/tizen/enginefs-service.js b/services/tizen/enginefs-service.js
-index b427de29ab1d818c6879207163456e2284c77ed3..8176ff6c1fb097093ca1442793d27dca70b3e3f8 100644
+index 780d80b17866bcb49b5b002c6af9418aad09d0fe..4eb5ff936646e26998d1285d70a4ba33f3849e66 100644
 --- a/services/tizen/enginefs-service.js
 +++ b/services/tizen/enginefs-service.js
-@@ -231,6 +231,12 @@ function startEngineFsRuntime() {
-   // overlay. Devices that cannot start the service retain native fallback.
-   require("./runtime/tx3g-subtitle-service.cjs").start();
-   diagnostic("subtitle service start requested", { port: process.env.PORT });
+@@ -309,6 +309,12 @@ function startEngineFsRuntime() {
+     diagnostic("subtitle service start requested", { port: process.env.PORT });
+   }
+   diagnostic("EngineFS runtime module loaded", { port: process.env.PORT });
 +  // Live TV: lets a phone on the same Wi-Fi type the addon link for the TV.
 +  try {
 +    require("./runtime/livetv-phone-service.cjs").start();
@@ -15238,15 +15251,15 @@ index b427de29ab1d818c6879207163456e2284c77ed3..8176ff6c1fb097093ca1442793d27dca
 +  }
  }
  
- function requestRemoveAll() {
-@@ -263,6 +269,9 @@ function stopEngineFsRuntime() {
+ // Closing the listener before /removeAll completes makes the request fail, so
+@@ -363,6 +369,9 @@ function stopEngineFsRuntime() {
    try {
      require("./runtime/tx3g-subtitle-service.cjs").stop();
    } catch (_) {}
 +  try {
 +    require("./runtime/livetv-phone-service.cjs").stop();
 +  } catch (_) {}
-   requestRemoveAll();
+   requestRemoveAll(closeTrackedHttpServers);
  }
  
 diff --git a/services/tizen/runtime/livetv-phone-service.cjs b/services/tizen/runtime/livetv-phone-service.cjs
@@ -15385,7 +15398,7 @@ index b14b23f37b19f91653df48191468c7485cb7035b..43c018e3729976c6b03a309b9da874cc
        "commands": [
          { "name": "ping", "description": "Report plugin service health", "public": true },
 diff --git a/services/webos/plugin/src/index.js b/services/webos/plugin/src/index.js
-index 2870eda9e187666d6cf2c314dae085b08dc24a0d..07dff015071bbbc916c57e7e8daf0b930e4fd5ac 100644
+index 2c5391869fd2cf310b2d8d56d5feaf78294da908..e525b4c14b6b40619602f21274be3cd916796bf8 100644
 --- a/services/webos/plugin/src/index.js
 +++ b/services/webos/plugin/src/index.js
 @@ -2,13 +2,16 @@ var Service;
@@ -15408,7 +15421,7 @@ index 2870eda9e187666d6cf2c314dae085b08dc24a0d..07dff015071bbbc916c57e7e8daf0b93
  var MAX_ACTIVE_REQUESTS = 10;
  var MAX_RESPONSE_BYTES = 5 * 1024 * 1024;
 diff --git a/services/webos/services.json b/services/webos/services.json
-index da0e02237ff560675bff34720c480a4331bb47a5..05c587e39fdbf4b6108a4a0ed19ecd4db47d78d0 100644
+index fc139ec1f4b9698a4f69e4b178b7a0f84b0a1d1c..e1e6193039ec3e1c8e75e14695ad5d1ac1f79209 100644
 --- a/services/webos/services.json
 +++ b/services/webos/services.json
 @@ -1,9 +1,9 @@
@@ -15424,7 +15437,7 @@ index da0e02237ff560675bff34720c480a4331bb47a5..05c587e39fdbf4b6108a4a0ed19ecd4d
        "commands": [
          {
 diff --git a/services/webos/src/serverHost.js b/services/webos/src/serverHost.js
-index 00c760f74e80dc0aa24266436a7d5a815f547dc1..3880b943894a79723705631bfddb11cdafb7a8d1 100644
+index 771c100e1e1db6e8e84994e650d3aec9fe72a160..7bcd1e1e92d4ae1ea81e0b236bb84c6c475be52b 100644
 --- a/services/webos/src/serverHost.js
 +++ b/services/webos/src/serverHost.js
 @@ -6,7 +6,7 @@ var Module = require("module");

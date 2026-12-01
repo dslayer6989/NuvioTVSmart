@@ -65,7 +65,6 @@ export function createProfileSelectionScreenMethods01() {
       const mountToken = {};
       this.mountToken = mountToken;
       this.lastKeyboardActivation = null;
-      this.suppressHoldMenuEnterUntilKeyUp = false;
       this.isActivatingProfile = false;
       this.activatingProfileId = "";
       this._bgScreen = null;
@@ -73,7 +72,9 @@ export function createProfileSelectionScreenMethods01() {
       this._bgTargetColor = null;
 
       const skipInitialProfileSync = Boolean(params?.skipInitialProfileSync);
-      this.profilePinEnabled = skipInitialProfileSync ? params?.profilePinEnabled || {} : {};
+      this.profilePinEnabled = skipInitialProfileSync
+        ? params?.profilePinEnabled || {}
+        : { ...(ProfileSyncService.getCachedProfileLockStates() || {}) };
       this.profiles = await ProfileManager.getProfiles();
       if (!this.isMounted || this.mountToken !== mountToken) return;
       this.lastProfileFocusKey = `profile:${this.activeProfileId || "1"}`;
@@ -271,7 +272,7 @@ export function createProfileSelectionScreenMethods01() {
     renderProfileCard(profile) {
       const avatarUrl = resolveProfileAvatarUrl(profile, (avatarId) => this.getAvatarImageUrl(avatarId));
       return `
-          <div class="profile-card profile-focusable focusable"
+          <div class="profile-card profile-focusable focusable" role="button" aria-label="${escapeHtml(profile.name)}"
                data-profile-id="${escapeHtml(profile.id)}"
                data-focus-key="profile:${escapeHtml(profile.id)}"
                tabindex="0">
@@ -292,7 +293,7 @@ export function createProfileSelectionScreenMethods01() {
     },
     renderAddProfileCard() {
       return `
-          <div class="profile-card profile-card-add profile-focusable focusable"
+          <div class="profile-card profile-card-add profile-focusable focusable" role="button"
                data-profile-id="add"
                data-focus-key="profile:add"
                tabindex="0">

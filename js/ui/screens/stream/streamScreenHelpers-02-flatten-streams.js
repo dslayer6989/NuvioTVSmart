@@ -67,7 +67,7 @@ import { I18n } from "../../../i18n/index.js";
 
 import { localizedGenreText } from "../../../i18n/genreLabels.js";
 
-import { matchStreamBadges, normalizeStreamBadgeChipColor, normalizeStreamBadgeRules } from "../../../core/streams/streamBadgeRules.js";
+import { matchStreamBadges, normalizeStreamBadgeChipColor } from "../../../core/streams/streamBadgeRules.js";
 
 import { normalizeMathematicalAlphanumericSymbols } from "../../../core/streams/streamDisplayText.js";
 
@@ -135,6 +135,7 @@ export function flattenStreams(streamResult) {
         addonBaseUrl: stream.addonBaseUrl || group.addonBaseUrl || null,
         addonName: stream.addonName || groupName,
         addonLogo: stream.addonLogo || group.addonLogo || null,
+        pluginSourceName: stream.pluginSourceName || stream.raw?.pluginSourceName || group.pluginSourceName || null,
         sourceProviderId:
           stream.sourceProviderId ||
           group.sourceProviderId ||
@@ -212,21 +213,6 @@ export async function ensureAddonLogoImageProxyReady() {
   }
 }
 
-export async function preloadStreamBadgeImages(settings = StreamBadgeSettingsStore.snapshot()) {
-  await ensureAddonLogoImageProxyReady();
-  const rules = normalizeStreamBadgeRules(settings?.rules);
-  const urls = new Set();
-  rules.imports.forEach((importItem) => {
-    (importItem.filters || []).forEach((filter) => {
-      const url = normalizeAddonLogoUrl(filter.imageURL);
-      if (url) {
-        urls.add(url);
-      }
-    });
-  });
-  await preloadAddonLogoUrls(urls);
-}
-
 export async function preloadMatchedStreamBadgeImages(streams = [], settings = StreamBadgeSettingsStore.snapshot()) {
   const urls = new Set();
   (streams || []).forEach((stream) => {
@@ -247,9 +233,8 @@ export function getStreamHeadline(stream = {}) {
   if (!primary) {
     return stream.addonName || "Unknown source";
   }
-  const firstLine = String(primary).split(/\r?\n/)[0].trim();
-  const displayLine = Environment.isWebOS() ? normalizeMathematicalAlphanumericSymbols(firstLine) : firstLine;
-  return displayLine || stream.addonName || "Unknown source";
+  const name = String(primary).trim();
+  return Environment.isWebOS() ? normalizeMathematicalAlphanumericSymbols(name) : name;
 }
 
 export function getStreamQuality(stream = {}) {

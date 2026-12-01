@@ -1,6 +1,11 @@
 /* eslint-disable no-unused-vars */
 import * as internals from "./playerScreenContext.js";
 
+const TIZEN_AVPLAY_DIRECT_STARTUP_STALL_TIMEOUT_MS = 20000;
+// Less than this between two stall checks (12 s apart) while the swarm is paused
+// is trickle traffic, not a reader consuming data.
+const STALLED_READER_MIN_DOWNLOAD_BYTES = 1024 * 1024;
+
 export function createPlayerScreenMethods37() {
   const {
     PlayerController,
@@ -26,6 +31,15 @@ export function createPlayerScreenMethods37() {
       const activelyDownloading = snapshot.downloadSpeed > 0 || progressIncreased || downloadedIncreased;
       const swarmIsAlive = snapshot.peers > 0 || snapshot.unique > 0 || snapshot.connectionTries > 0 || snapshot.peerSearchRunning;
 
+      // The engine pauses its swarm once it is ahead of every reader. Before the
+      // first frame, a pause with no new data since the last check means the
+      // player stopped reading while preparing (#1609): more waiting cannot help.
+      const swarmPauseSeen = snapshot.swarmPaused || Boolean(previous?.swarmPaused);
+      const downloadedSincePrevious =
+        previous && snapshot.downloaded >= 0 && previous.downloaded >= 0 ? snapshot.downloaded - previous.downloaded : null;
+      if (swarmPauseSeen && downloadedSincePrevious !== null && downloadedSincePrevious < STALLED_READER_MIN_DOWNLOAD_BYTES) {
+        return false;
+      }
       if (activelyDownloading) {
         return true;
       }
@@ -128,6 +142,11 @@ export function createPlayerScreenMethods37() {
           // affected Tizen TVs. Bound only this startup fallback; keep hls.js,
           // AVPlay and post-first-frame buffering on their existing policies.
           return TIZEN_NATIVE_HLS_STARTUP_STALL_TIMEOUT_MS;
+        }
+        if (this.canRetryTizenAvPlayThroughLocalProxy?.()) {
+          // A healthy direct AVPlay start prepares in a few seconds; a stuck
+          // one falls back to the local proxy instead of waiting a minute.
+          return TIZEN_AVPLAY_DIRECT_STARTUP_STALL_TIMEOUT_MS;
         }
         if (Environment.isTizen() || Environment.isWebOS()) {
           return playbackEngine.endsWith("avplay") ? 60000 : 45000;
