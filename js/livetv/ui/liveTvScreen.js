@@ -113,6 +113,7 @@ export const LiveTvScreen = {
       topRow: 0,
       viewStartMs: null,
       cardIndex: 0,
+      focusedChannelId: null,
       cardTopRow: 0,
       lastContentZone: "grid"
     };
@@ -671,12 +672,46 @@ export const LiveTvScreen = {
     return onNowEntries(this.state.guide, this.visibleChannels(), Date.now(), this.state.onNowSort);
   },
 
+  /**
+   * Keeps focus on the same channel when "Ending soon" / "Just started" re-sort the
+   * grid (a programme ending moves its channel to the end of the list). Focus used
+   * to be a plain array index, so the next key press acted on a different channel
+   * than the one on screen.
+   *
+   * Navigation updates `focusedChannelId` together with the index (setOnNowCardFocus),
+   * so this only moves the index when a re-sort - not a key press - changed the order.
+   */
+  keepOnNowCardInView(entries) {
+    const count = entries.length;
+    if (!count) {
+      this.ui.cardIndex = 0;
+      this.ui.focusedChannelId = null;
+      return 0;
+    }
+    this.ui.cardIndex = clamp(this.ui.cardIndex, 0, count - 1);
+    const remembered = this.ui.focusedChannelId;
+    const atIndex = entries[this.ui.cardIndex]?.channel?.id || null;
+    if (remembered && remembered !== atIndex) {
+      const found = entries.findIndex((entry) => entry.channel.id === remembered);
+      if (found >= 0) this.ui.cardIndex = found;
+    }
+    this.ui.focusedChannelId = entries[this.ui.cardIndex]?.channel?.id || null;
+    return this.ui.cardIndex;
+  },
+
+  /** Records the card the user moved to, so a later re-sort keeps this channel. */
+  setOnNowCardFocus(index, entries) {
+    const count = entries.length;
+    this.ui.cardIndex = count ? clamp(index, 0, count - 1) : 0;
+    this.ui.focusedChannelId = entries[this.ui.cardIndex]?.channel?.id || null;
+  },
+
   renderOnNow(body) {
     const entries = this.onNowEntries();
     const recents = this.recentChannels();
     this.ui.sortIndex = clamp(this.ui.sortIndex, 0, ON_NOW_SORT_OPTIONS.length - 1);
     this.ui.recentIndex = clamp(this.ui.recentIndex, 0, Math.max(0, recents.length - 1));
-    this.ui.cardIndex = clamp(this.ui.cardIndex, 0, Math.max(0, entries.length - 1));
+    this.ui.cardIndex = this.keepOnNowCardInView(entries);
     const zone = this.focusZone === "content" ? this.ui.zone : "";
     // The sort row (64px) and the recently watched strip (92px) sit above the cards.
     const toolbarHeight = 64 + (recents.length ? 92 : 0);
@@ -916,6 +951,7 @@ export const LiveTvScreen = {
       this.ui.row = 0;
       this.ui.topRow = 0;
       this.ui.cardIndex = 0;
+      this.ui.focusedChannelId = null;
       this.ui.cardTopRow = 0;
       this.ui.cellRow = -1;
       LiveTvRepository.selectGroup(chip.id);
@@ -1147,24 +1183,25 @@ export const LiveTvScreen = {
           this.openSidebar();
           return;
         }
-        this.ui.cardIndex -= 1;
+        this.setOnNowCardFocus(this.ui.cardIndex - 1, entries);
       } else if (right) {
-        if (column < ON_NOW_COLUMNS - 1 && this.ui.cardIndex + 1 < entries.length)
-          this.ui.cardIndex += 1;
+        // Row-major grid: at the end of a row, Right continues on the next row
+        // instead of stopping. Only the very last card stays put.
+        if (this.ui.cardIndex + 1 < entries.length) this.setOnNowCardFocus(this.ui.cardIndex + 1, entries);
       } else if (up) {
         if (this.ui.cardIndex - ON_NOW_COLUMNS < 0) {
           this.setZone(this.previousZone("cards"));
         } else {
-          this.ui.cardIndex -= ON_NOW_COLUMNS;
+          this.setOnNowCardFocus(this.ui.cardIndex - ON_NOW_COLUMNS, entries);
         }
       } else if (down) {
         if (this.ui.cardIndex + ON_NOW_COLUMNS < entries.length) {
-          this.ui.cardIndex += ON_NOW_COLUMNS;
+          this.setOnNowCardFocus(this.ui.cardIndex + ON_NOW_COLUMNS, entries);
         } else if (
           Math.floor(this.ui.cardIndex / ON_NOW_COLUMNS) <
           Math.floor((entries.length - 1) / ON_NOW_COLUMNS)
         ) {
-          this.ui.cardIndex = entries.length - 1;
+          this.setOnNowCardFocus(entries.length - 1, entries);
         }
       }
       this.renderContent();
@@ -1239,6 +1276,10 @@ export const LiveTvScreen = {
         cards: "cardIndex"
       }[zone];
       if (key) this.ui[key] = Number(node.dataset.ltvIndex || 0);
+      if (zone === "cards") {
+        const entries = this.onNowEntries();
+        this.ui.focusedChannelId = entries[this.ui.cardIndex]?.channel?.id || null;
+      }
     }
     return zone;
   },

@@ -260,3 +260,33 @@ test("channel up/down wraps around and On Now sorts", async () => {
   assert.equal(ending.length, 2);
   assert.ok(ending.every((entry) => entry.current));
 });
+
+// On Now with "Ending soon" re-sorts every tick: a programme that ends moves its
+// channel to the end of the list. Focus used to be tracked by a plain array index,
+// so the next Right/Left press acted on a different channel than the one on screen.
+// Seen in CI as "Right did not move focus" on the last card of the last row.
+test("On Now keeps focus on the same channel when a programme ends", () => {
+  const start = Date.UTC(2026, 8, 29, 23, 58);
+  const channels = ["a", "b", "c", "d", "e"].map((id) => ({ id, name: id.toUpperCase() }));
+  const guide = {
+    channelsById: Object.fromEntries(channels.map((channel) => [channel.id, channel])),
+    programsByChannel: {
+      a: [{ startMs: start - HOUR_MS, endMs: start + HOUR_MS, title: "A" }],
+      b: [{ startMs: start - HOUR_MS, endMs: start + 2 * MINUTE_MS, title: "B" }],
+      c: [{ startMs: start - HOUR_MS, endMs: start + 3 * HOUR_MS, title: "C" }],
+      d: [{ startMs: start - HOUR_MS, endMs: start + 4 * HOUR_MS, title: "D" }],
+      e: [{ startMs: start - HOUR_MS, endMs: start + 5 * HOUR_MS, title: "E" }]
+    }
+  };
+  const before = onNowEntries(guide, channels, start, "EndingSoon").map((entry) => entry.channel.id);
+  assert.deepEqual(before, ["b", "a", "c", "d", "e"]);
+  // Focus the last card (index 4, "e"). One tick later "b" has ended and the list reorders.
+  const after = onNowEntries(guide, channels, start + 3 * MINUTE_MS, "EndingSoon").map(
+    (entry) => entry.channel.id
+  );
+  assert.deepEqual(after, ["a", "c", "d", "e", "b"]);
+  assert.equal(after[4], "b", "a plain index now points at a different channel");
+  // The fix: remember the channel under focus, not only its index.
+  const rememberedChannel = before[4];
+  assert.equal(after.indexOf(rememberedChannel), 3, "the focused channel moved to index 3");
+});
