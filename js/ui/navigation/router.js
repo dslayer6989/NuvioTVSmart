@@ -1,5 +1,4 @@
 import { HomeScreen } from "../screens/home/homeScreen.js";
-import { PlayerScreen } from "../screens/player/playerScreen.js";
 import { AccountScreen } from "../screens/account/accountScreen.js";
 import { AuthQrSignInScreen } from "../screens/account/authQrSignInScreen.js";
 import { AuthSignInScreen } from "../screens/account/authSignInScreen.js";
@@ -8,6 +7,7 @@ import { SyncCodeScreen } from "../screens/account/syncCodeScreen.js";
 import { ProfileSelectionScreen } from "../../core/profile/profileSelectionScreen.js";
 import { MetaDetailsScreen } from "../screens/detail/metaDetailsScreen.js";
 import { LibraryScreen } from "../screens/library/libraryScreen.js";
+import { CalendarScreen } from "../screens/calendar/calendarScreen.js";
 import { SearchScreen } from "../screens/search/searchScreen.js";
 import { DiscoverScreen } from "../screens/search/discoverScreen.js";
 import { SettingsScreen } from "../screens/settings/settingsScreen.js";
@@ -40,12 +40,12 @@ import { LocalStore } from "../../core/storage/localStore.js";
 import { createRouterMethods01 } from "./routerMethods-01-get-route-state-key.js";
 import { createRouterMethods02 } from "./routerMethods-02-complete-route-return-back-guard.js";
 import { createRouterMethods03 } from "./routerMethods-03-back.js";
+import { createPlayerRoute } from "./playerRoute.js";
 import { openPendingLaunchDeepLink } from "../../core/deeplink/launchDeepLink.js";
 
 export {
   Router,
   HomeScreen,
-  PlayerScreen,
   AccountScreen,
   AuthQrSignInScreen,
   AuthSignInScreen,
@@ -54,6 +54,7 @@ export {
   ProfileSelectionScreen,
   MetaDetailsScreen,
   LibraryScreen,
+  CalendarScreen,
   SearchScreen,
   DiscoverScreen,
   SettingsScreen,
@@ -178,7 +179,7 @@ Object.assign(Router, {
   pendingPostPlayNavigation: null,
   routes: {
     home: HomeScreen,
-    player: PlayerScreen,
+    player: createPlayerRoute(),
     account: AccountScreen,
     authQrSignIn: AuthQrSignInScreen,
     authSignIn: AuthSignInScreen,
@@ -189,6 +190,7 @@ Object.assign(Router, {
     essentialAddonSetup: EssentialAddonSetupScreen,
     detail: MetaDetailsScreen,
     library: LibraryScreen,
+    calendar: CalendarScreen,
     search: SearchScreen,
     discover: DiscoverScreen,
     settings: SettingsScreen,

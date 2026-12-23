@@ -5,6 +5,9 @@ import { clearProfileLocalData } from "./profileLocalDataReset.js";
 const PROFILES_KEY = "profiles";
 const ACTIVE_PROFILE_ID_KEY = "activeProfileId";
 const REMEMBER_LAST_PROFILE_KEY = "rememberLastProfile";
+// Read by boot-guard.js before the app loads, so the key name is fixed.
+const STARTUP_SPLASH_ENABLED_KEY = "startupSplashEnabled";
+const CONFIRM_EXIT_ENABLED_KEY = "confirmExitEnabled";
 const HAS_EVER_SELECTED_PROFILE_KEY = "hasEverSelectedProfile";
 export const MAX_PROFILES = 6;
 const profileDataVersions = new Map();
@@ -26,6 +29,7 @@ async function removeLocalProfileData(id) {
   const { cancelProfileSettingsCloudSync } = await import("../../data/local/profileScopedStore.js");
   const { PluginStore } = await import("../../data/local/pluginStore.js");
   const { PluginCodeStore } = await import("../../data/local/pluginCodeStore.js");
+  const { CollectionsStore } = await import("../../data/local/collectionsStore.js");
   const { HomeCatalogSnapshotStore } = await import("../../data/local/homeCatalogSnapshotStore.js");
   const { HomeCatalogSettingsSyncService } = await import("./homeCatalogSettingsSyncService.js");
   cancelProfileSettingsCloudSync(id);
@@ -35,6 +39,9 @@ async function removeLocalProfileData(id) {
   }
   if (!(await HomeCatalogSnapshotStore.clearProfile(id))) {
     throw new Error("Profile home catalog cache removal failed");
+  }
+  if (!(await CollectionsStore.clearProfileData(id))) {
+    throw new Error("Profile collections removal failed");
   }
   if (SessionStore.accessToken !== sessionToken) throw new Error("Profile cleanup account changed");
   PluginStore.clearProfile(id);
@@ -182,6 +189,23 @@ export const ProfileManager = {
 
   setRememberLastProfileEnabled(enabled) {
     LocalStore.set(REMEMBER_LAST_PROFILE_KEY, Boolean(enabled));
+  },
+
+  isStartupSplashEnabled() {
+    return LocalStore.get(STARTUP_SPLASH_ENABLED_KEY, true) !== false;
+  },
+
+  setStartupSplashEnabled(enabled) {
+    LocalStore.set(STARTUP_SPLASH_ENABLED_KEY, Boolean(enabled));
+  },
+
+  // Android ProfileDataStore.confirmExitEnabled: a device setting, off by default.
+  isConfirmExitEnabled() {
+    return LocalStore.get(CONFIRM_EXIT_ENABLED_KEY, false) === true;
+  },
+
+  setConfirmExitEnabled(enabled) {
+    LocalStore.set(CONFIRM_EXIT_ENABLED_KEY, Boolean(enabled));
   },
 
   hasEverSelectedProfile() {

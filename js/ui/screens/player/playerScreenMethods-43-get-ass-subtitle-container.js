@@ -10,6 +10,7 @@ export function createPlayerScreenMethods43() {
     convertAssBodyToVtt,
     createAssRenderer,
     isTx3gSubtitleTrack,
+    isAssSubtitleCodec,
     getTx3gSubtitleSupportMessage,
     getBitmapSubtitleSupportMessage,
     getEmbeddedBitmapSubtitleFormat
@@ -57,6 +58,8 @@ export function createPlayerScreenMethods43() {
       this.destroyAssSubtitleRenderer();
       const container = this.getAssSubtitleContainer();
       const video = PlayerController.video;
+      const isTizenAvPlay = Boolean(Environment.isTizen?.() && PlayerController.isUsingAvPlay?.());
+      const forceRafFrameLoop = Environment.extractsEmbeddedSubtitles() || isTizenAvPlay;
       renderer = createAssRenderer({
         body,
         stripSdh: Boolean(this.subtitleStyleSettings?.stripSdh),
@@ -64,13 +67,17 @@ export function createPlayerScreenMethods43() {
         container,
         selectionToken,
         isCurrentSelection,
-        // webOS exposes requestVideoFrameCallback but its video pipeline does
-        // not fire it; make ass.js capture requestAnimationFrame instead.
-        forceRafFrameLoop: Environment.isWebOS(),
-        // The webOS native pipeline can leave video.paused=true while the app
-        // is playing, and the UI paused flag can lag that state. The controller
-        // state is authoritative when deciding whether to kick the renderer.
-        forcePlaybackFrameLoopKick: Environment.isWebOS() && PlayerController.isPlaying
+        // webOS/Vega expose requestVideoFrameCallback without firing it on
+        // these pipelines, and Tizen AVPlay drives an idle HTML <video>; make
+        // ass.js capture requestAnimationFrame instead.
+        forceRafFrameLoop,
+        // These native pipelines can leave video.paused=true while the app is
+        // playing; use the controller state to kick the renderer.
+        forcePlaybackFrameLoopKick: forceRafFrameLoop && PlayerController.isPlaying,
+        // Under Tizen AVPlay, PlayerController.video stays idle at currentTime=0
+        // and paused=true; bridge AVPlay's live clock and pause state for ass.js.
+        getCurrentTime: isTizenAvPlay ? () => PlayerController.getCurrentTimeSeconds?.() ?? 0 : null,
+        isPaused: isTizenAvPlay ? () => !PlayerController.isPlaying : null
       });
       if (!renderer || typeof renderer.init !== "function") {
         return { applied: false, fallbackVtt: convertAssBodyToVtt(body) };
@@ -192,7 +199,7 @@ export function createPlayerScreenMethods43() {
       }
     },
     markEmbeddedBitmapSubtitleUnsupported(track, reason = Environment.isTizen() ? "tizen-bitmap-runtime" : "webos-bitmap-runtime") {
-      if ((!Environment.isWebOS() && !Environment.isTizen()) || !getEmbeddedBitmapSubtitleFormat(track)) {
+      if ((!Environment.extractsEmbeddedSubtitles() && !Environment.isTizen()) || !getEmbeddedBitmapSubtitleFormat(track)) {
         return;
       }
       track.supported = false;
@@ -237,13 +244,14 @@ export function createPlayerScreenMethods43() {
       }
     },
     markEmbeddedTextSubtitleUnsupported(track, reason = "tx3g-runtime") {
-      if (!isTx3gSubtitleTrack(track)) {
+      const isAssTrack = isAssSubtitleCodec(track?.codec || track?.codec_name || track?.codecId || track?.format);
+      if (!isTx3gSubtitleTrack(track) && !isAssTrack) {
         return;
       }
-      this.embeddedTextSubtitleSupportNotice = getTx3gSubtitleSupportMessage(reason);
+      this.embeddedTextSubtitleSupportNotice = isAssTrack ? getBitmapSubtitleSupportMessage() : getTx3gSubtitleSupportMessage(reason);
       if (Environment.isTizen()) {
         track.supported = false;
-        track.unsupportedReason = reason;
+        track.unsupportedReason = isAssTrack ? "tizen-ass" : reason;
       }
       this.invalidateTrackDialogCaches();
       if (this.subtitleDialogVisible) {

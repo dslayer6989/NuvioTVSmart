@@ -7,6 +7,7 @@ export function createPlayerScreenMethods09() {
   const {
     PlayerSettingsStore,
     DirectDebridResolver,
+    UsenetResolver,
     WebOsEngineFsResolver,
     TizenStreamingServerResolver,
     findFollowingPostCreditsScene,
@@ -29,9 +30,10 @@ export function createPlayerScreenMethods09() {
       }
       const activeInterval = this.activeSkipInterval;
       const playbackReady = this.isSkipIntroPlaybackReady();
-      // Android clears the interval while the post-play window owns the
-      // player, so the skip button never competes with the recommendation UI.
-      const shouldShow = Boolean(activeInterval) && playbackReady && !this.skipIntervalDismissed && !this.isPostPlayVisible?.();
+      // Android clears the interval while the pause overlay, loading overlay or
+      // post-play window owns the player, so the button never overlaps them.
+      const shouldShow =
+        Boolean(activeInterval) && playbackReady && !this.skipIntervalDismissed && !this.pauseOverlayVisible && !this.isPostPlayVisible?.();
       const isVisible = shouldShow && (!this.skipIntroAutoHidden || this.controlsVisible);
       const activeKey = activeInterval ? `${activeInterval.type}:${activeInterval.startTime}:${activeInterval.endTime}` : "none";
       const renderKey = `${activeKey}|ready:${playbackReady ? 1 : 0}|controls:${this.controlsVisible ? 1 : 0}|hidden:${this.skipIntroAutoHidden ? 1 : 0}|dismissed:${this.skipIntervalDismissed ? 1 : 0}`;
@@ -41,9 +43,13 @@ export function createPlayerScreenMethods09() {
         this.controlFocusZone = this.controlsVisible && this.isSeekBarAvailable() ? "progress" : "buttons";
       }
       if (!shouldShow) {
-        button.innerHTML = "";
-        this.skipIntroRenderedKey = renderKey;
-        syncHtmlSubtitleClearance(this);
+        const renderChanged = this.skipIntroRenderedKey !== renderKey;
+        if (this.skipIntroRenderedHasContent || renderChanged) {
+          button.innerHTML = "";
+          this.skipIntroRenderedHasContent = false;
+          this.skipIntroRenderedKey = renderKey;
+          syncHtmlSubtitleClearance(this);
+        }
         return;
       }
       if (this.skipIntroRenderedKey !== renderKey || !button.querySelector(".player-skip-intro-btn")) {
@@ -70,6 +76,7 @@ export function createPlayerScreenMethods09() {
             </button>
           `;
         this.skipIntroRenderedKey = renderKey;
+        this.skipIntroRenderedHasContent = true;
       }
       this.syncSkipIntroButtonProgress();
       syncHtmlSubtitleClearance(this);
@@ -136,7 +143,8 @@ export function createPlayerScreenMethods09() {
         if (!Array.isArray(this.skipIntervals) || !this.skipIntervals.length) {
           return;
         }
-        if (!PlayerSettingsStore.get().skipIntroEnabled) {
+        const playerSettings = PlayerSettingsStore.getSnapshot();
+        if (!playerSettings.skipIntroEnabled) {
           return;
         }
         this.updateActiveSkipInterval(this.getPlaybackCurrentSeconds());
@@ -244,6 +252,9 @@ export function createPlayerScreenMethods09() {
             infoHash: stream.infoHash || null,
             fileIdx: stream.fileIdx ?? null,
             engineFs: stream.engineFs || stream.raw?.engineFs || null,
+            nzbUrl: stream.nzbUrl || stream.raw?.nzbUrl || null,
+            servers: Array.isArray(stream.servers) ? stream.servers : (Array.isArray(stream.raw?.servers) ? stream.raw.servers : []),
+            builtInUsenet: Boolean(stream.builtInUsenet || stream.raw?.builtInUsenet || stream.nzbUrl || stream.raw?.nzbUrl),
             tizenP2p: stream.tizenP2p || stream.raw?.tizenP2p || null,
             externalUrl: stream.externalUrl || null,
             behaviorHints: stream.behaviorHints || null,
@@ -257,6 +268,7 @@ export function createPlayerScreenMethods09() {
           };
           return canResolveMediaServerStream(entry) ||
             DirectDebridResolver.shouldListStream(entry) ||
+            UsenetResolver?.canResolveStream?.(entry) ||
             WebOsEngineFsResolver.canResolveStream(entry) ||
             TizenStreamingServerResolver.canResolveStream(entry)
             ? entry

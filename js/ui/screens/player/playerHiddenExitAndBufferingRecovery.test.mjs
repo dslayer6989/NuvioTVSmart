@@ -16,9 +16,11 @@ const [
   router03Source,
   player21Source,
   player32Source,
+  player36Source,
   player38Source,
   player70Source,
   player73Source,
+  lifecycleSource,
   controller19Source
 ] = await Promise.all([
   readFile(new URL("../../../app.js", import.meta.url), "utf8"),
@@ -40,11 +42,16 @@ const [
   ),
   readFile(new URL("./playerScreenMethods-32-update-ui-tick.js", import.meta.url), "utf8"),
   readFile(
+    new URL("./playerScreenMethods-36-reset-playback-engine-validation.js", import.meta.url),
+    "utf8"
+  ),
+  readFile(
     new URL("./playerScreenMethods-38-schedule-playback-stall-guard.js", import.meta.url),
     "utf8"
   ),
   readFile(new URL("./playerScreenMethods-70-on-pointer-activate.js", import.meta.url), "utf8"),
   readFile(new URL("./playerScreenMethods-73-cleanup.js", import.meta.url), "utf8"),
+  readFile(new URL("./playerVideoLifecycleHandlers.js", import.meta.url), "utf8"),
   readFile(
     new URL("../../../core/player/playerControllerMethods-19-pause.js", import.meta.url),
     "utf8"
@@ -54,6 +61,8 @@ const [
 function loadFactory(source, factoryName, internals, globals = {}) {
   const sandbox = {
     internals,
+    requestAppExit: () => {},
+    startSidebarExitTransition: () => {},
     console,
     Date,
     Number,
@@ -669,6 +678,422 @@ test("5. PlayerScreen.schedulePlaybackStallGuard bounds post-first-frame bufferi
   }
 });
 
+test("5b. Tizen AVPlay post-validation stall waits longer while the native session is still playing", async () => {
+  const fakeTimers = createFakeTimers();
+  let avplayState = "PLAYING";
+  let recoverCalls = 0;
+
+  const internals = {
+    PlayerController: {
+      playbackEngine: "tizen-avplay",
+      getPlaybackReadyState: () => 1,
+      getLastPlaybackErrorCode: () => 0,
+      getLastHlsErrorDetail: () => "",
+      getLastHlsErrorDiagnostic: () => null,
+      getAlternativePlaybackEngine: () => null,
+      getAvPlayState: () => avplayState,
+      video: { readyState: 1, networkState: 2 }
+    },
+    isRecoverableHlsFragmentTimeout: () => false,
+    isExpiredStreamUrl: () => false,
+    isTerminalHlsHttpStatus: () => false,
+    Environment: { isWebOS: () => false, isTizen: () => true },
+    WEBOS_NATIVE_STARTUP_LOADING_EXTENSION_MS: 10000,
+    WEBOS_HLS_PLAYBACK_RECOVERY_MAX_ATTEMPTS: 2,
+    logEngineFsDebug: () => {},
+    t: (_k, _p, f) => f || ""
+  };
+
+  const methods38 = loadFactory(player38Source, "createPlayerScreenMethods38", internals, {
+    setTimeout: fakeTimers.setTimeout,
+    clearTimeout: fakeTimers.clearTimeout
+  })();
+
+  const makeScreen = (overrides = {}) => ({
+    ...methods38,
+    activePlaybackUrl: "https://cdn.example/uhd-dovi.mkv",
+    hasPresentedPlaybackFrame: true,
+    loadingVisible: false,
+    bufferingActive: true,
+    paused: false,
+    streamCandidates: [{ id: "s1" }, { id: "s2" }],
+    currentEngineFsStream: null,
+    isExternalFrameMode: () => false,
+    clearPlaybackStallGuard() {
+      if (this.playbackStallTimer) {
+        fakeTimers.clearTimeout(this.playbackStallTimer);
+        this.playbackStallTimer = null;
+      }
+    },
+    getPlaybackStallTimeoutMs: () => 22000,
+    isPlaybackEngineValidated: () => true,
+    recoverValidatedPlaybackOnStall: () => {
+      recoverCalls += 1;
+      return false;
+    },
+    tryServerPlaybackFallback: () => false,
+    releaseStartupAudioGate: () => {},
+    clearBufferingSpinnerTimer() {},
+    updateLoadingVisibility() {},
+    dismissPauseOverlay() {},
+    updateMediaSessionPlaybackState() {},
+    setControlsVisible() {},
+    getStreamCandidateByUrl: () => ({ id: "s1" }),
+    getCurrentStreamCandidate: () => ({ id: "s1" }),
+    mediaErrorMessage: () => "Playback error",
+    formatPlaybackErrorForSources: (msg) => msg,
+    openSourcesPanel() {},
+    renderSourcesPanel() {},
+    updateUiTick() {},
+    ...overrides
+  });
+
+  const prevWarn = console.warn;
+  console.warn = () => {};
+  try {
+    const screen = makeScreen();
+    screen.schedulePlaybackStallGuard();
+    assert.equal(fakeTimers.timers.size, 1);
+    fakeTimers.runAll();
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.equal(
+      recoverCalls,
+      0,
+      "a live AVPlay session must not be torn down at the first long buffer"
+    );
+    assert.equal(
+      fakeTimers.timers.size,
+      1,
+      "the stall guard is rescheduled after the longer grace window"
+    );
+    assert.equal(
+      screen.bufferingActive,
+      true,
+      "the player stays buffering while waiting for the native session"
+    );
+    fakeTimers.runAll();
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.equal(recoverCalls, 1, "the retry is still bounded and runs after the grace window");
+
+    // A non-playing native state keeps the existing short recovery path.
+    recoverCalls = 0;
+    avplayState = "READY";
+    const nonPlayingScreen = makeScreen();
+    nonPlayingScreen.schedulePlaybackStallGuard();
+    fakeTimers.runAll();
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.equal(recoverCalls, 1);
+  } finally {
+    console.warn = prevWarn;
+  }
+});
+
+test("5b2. Tizen AVPlay direct playback stuck in a rebuffer loop switches to the local proxy", async () => {
+  const url = "https://cdn.example/uhd.mkv";
+  const playCalls = [];
+  const warnings = [];
+  const controller = {
+    playbackEngine: "tizen-avplay",
+    lastTizenAvPlayRoute: { url, viaLocalProxy: false },
+    isLivePlaybackItemType: () => false,
+    getPlatformAvplayEngineName: () => "tizen-avplay"
+  };
+  const internals = {
+    PlayerController: controller,
+    Environment: { isTizen: () => true, isWebOS: () => false },
+    requestWebOsCompanionService: async () => ({}),
+    STARTUP_PLAYBACK_ADVANCE_EPSILON_SECONDS: 0.25,
+    PLAYBACK_ENGINE_VALIDATION_WINDOW_MS: 30000,
+    PLAYBACK_ENGINE_VALIDATION_MAX_PROGRESS_GAP_SECONDS: 15,
+    POST_VALIDATION_SAME_ENGINE_RECOVERY_MAX_ATTEMPTS: 1,
+    logEngineFsDebug() {},
+    PlayerSettingsStore: {},
+    TrackingScrobbleService: { isEnabled: () => false },
+    getUsableAudioTrackLanguageValue: () => ""
+  };
+  const methods36 = loadFactory(player36Source, "createPlayerScreenMethods36", internals)();
+  const createLifecycle = loadFactory(
+    lifecycleSource,
+    "createPlayerVideoLifecycleHandlers",
+    internals
+  );
+  const makeScreen = (overrides = {}) => {
+    const screen = {
+      ...methods36,
+      activePlaybackUrl: url,
+      hasPresentedPlaybackFrame: true,
+      playbackEngineValidated: true,
+      paused: false,
+      seekLoading: false,
+      bufferingActive: false,
+      loadingVisible: false,
+      sourcesPanelVisible: false,
+      currentEngineFsStream: null,
+      tizenLocalProxyRequiredUrl: "",
+      tizenAvPlayConnectionRetryAttempts: 0,
+      lastPlaybackProgressAt: 0,
+      isStartupErrorVisible: () => false,
+      isSeekOverlaySuppressingControls: () => false,
+      getPlaybackCurrentSeconds: () => 1200,
+      getCurrentStreamCandidate: () => ({ id: "s1", url }),
+      getStreamCandidateByUrl: () => ({ id: "s1", url }),
+      clearPlaybackStallGuard() {},
+      schedulePlaybackStallGuard() {},
+      scheduleBufferingSpinnerRefresh() {},
+      dismissPauseOverlay() {},
+      updateLoadingVisibility() {},
+      setControlsVisible() {},
+      updateUiTick() {},
+      playStreamByUrl(targetUrl, options) {
+        playCalls.push({ url: targetUrl, options });
+      },
+      ...overrides
+    };
+    const { onWaiting } = createLifecycle.call(screen, {}, () => true);
+    screen.onWaiting = onWaiting;
+    return screen;
+  };
+
+  const prevWarn = console.warn;
+  console.warn = (...args) => warnings.push(args);
+  try {
+    const screen = makeScreen();
+    screen.onWaiting();
+    screen.bufferingActive = false;
+    screen.onWaiting();
+    screen.bufferingActive = false;
+    assert.equal(playCalls.length, 0, "two rebuffers stay on direct AVPlay");
+    screen.onWaiting();
+    assert.equal(playCalls.length, 1, "third rebuffer in the window switches to the local proxy");
+    assert.equal(playCalls[0].url, url);
+    assert.equal(playCalls[0].options.forceEngine, "tizen-avplay");
+    assert.equal(playCalls[0].options.preservePlaybackState, true);
+    assert.equal(playCalls[0].options.preservePlaybackRecoveryState, true);
+    assert.equal(
+      screen.tizenLocalProxyRequiredUrl,
+      url,
+      "the same URL stays on the proxy for later replays"
+    );
+    assert.equal(
+      warnings.some(([message]) => String(message).includes("direct playback stalled repeatedly")),
+      true
+    );
+    assert.equal(
+      screen.maybeRecoverTizenAvPlayRebufferLoop(),
+      false,
+      "proxy route is not retried again"
+    );
+    assert.equal(playCalls.length, 1);
+
+    // Stalls outside the loop window do not accumulate toward the proxy fallback.
+    const isolatedScreen = makeScreen();
+    isolatedScreen.tizenAvPlayRebufferLoopUrl = url;
+    isolatedScreen.tizenAvPlayRebufferLoopAt = [Date.now() - 200000, Date.now() - 190000];
+    isolatedScreen.onWaiting();
+    assert.equal(playCalls.length, 1, "stalls outside the loop window do not trigger the proxy");
+    assert.equal(isolatedScreen.tizenAvPlayRebufferLoopAt.length, 1);
+
+    // Live streams keep the existing path.
+    const liveScreen = makeScreen();
+    controller.isLivePlaybackItemType = () => true;
+    liveScreen.onWaiting();
+    assert.equal(
+      playCalls.length,
+      1,
+      "live playback rebuffers are not moved to the VOD proxy fallback"
+    );
+    controller.isLivePlaybackItemType = () => false;
+
+    // Long continuous stalls use the same proxy recovery once playback was validated.
+    playCalls.length = 0;
+    const stalledScreen = makeScreen();
+    assert.equal(stalledScreen.recoverValidatedPlaybackOnStall(), true);
+    assert.equal(playCalls.length, 1);
+    assert.equal(playCalls[0].options.preservePlaybackRecoveryState, true);
+    assert.equal(stalledScreen.postValidationSameEngineRecoveryAttempts || 0, 0);
+  } finally {
+    console.warn = prevWarn;
+  }
+});
+
+test("5b3. Tizen hls.js post-validation stall switches to AVPlay instead of retrying hls.js", () => {
+  const url = "https://cdn.example/episode.m3u8";
+  const playCalls = [];
+  const warnings = [];
+  let alternativeEngine = "tizen-avplay";
+  const controller = {
+    playbackEngine: "hls.js",
+    isLivePlaybackItemType: () => false,
+    getPlatformAvplayEngineName: () => "tizen-avplay",
+    getAlternativePlaybackEngine: () => alternativeEngine
+  };
+  const internals = {
+    PlayerController: controller,
+    Environment: { isTizen: () => true, isWebOS: () => false },
+    requestWebOsCompanionService: async () => ({}),
+    STARTUP_PLAYBACK_ADVANCE_EPSILON_SECONDS: 0.25,
+    PLAYBACK_ENGINE_VALIDATION_WINDOW_MS: 30000,
+    PLAYBACK_ENGINE_VALIDATION_MAX_PROGRESS_GAP_SECONDS: 15,
+    POST_VALIDATION_SAME_ENGINE_RECOVERY_MAX_ATTEMPTS: 1,
+    logEngineFsDebug() {},
+    PlayerSettingsStore: {},
+    TrackingScrobbleService: { isEnabled: () => false },
+    getUsableAudioTrackLanguageValue: () => ""
+  };
+  const methods36 = loadFactory(player36Source, "createPlayerScreenMethods36", internals)();
+  const makeScreen = (overrides = {}) => ({
+    ...methods36,
+    activePlaybackUrl: url,
+    hasPresentedPlaybackFrame: true,
+    playbackEngineValidated: true,
+    postValidationSameEngineRecoveryAttempts: 0,
+    getCurrentStreamCandidate: () => ({ id: "s1", url }),
+    getStreamCandidateByUrl: () => ({ id: "s1", url }),
+    playStreamByUrl(targetUrl, options) {
+      playCalls.push({ url: targetUrl, options });
+    },
+    ...overrides
+  });
+
+  const prevWarn = console.warn;
+  console.warn = (...args) => warnings.push(args);
+  try {
+    const screen = makeScreen();
+    assert.equal(screen.recoverValidatedPlaybackOnStall(), true);
+    assert.equal(playCalls.length, 1);
+    assert.equal(playCalls[0].url, url);
+    assert.equal(playCalls[0].options.forceEngine, "tizen-avplay");
+    assert.equal(playCalls[0].options.preservePlaybackState, true);
+    assert.equal(playCalls[0].options.preservePlaybackRecoveryState, true);
+    assert.equal(playCalls[0].options.resetSilentAudioState, false);
+    assert.equal(
+      screen.postValidationSameEngineRecoveryAttempts,
+      0,
+      "switching engines does not spend the same-engine retry"
+    );
+    assert.equal(screen.postValidationRecoveryValidationActive, true);
+    assert.equal(
+      warnings.some(([message]) => String(message).includes("switching player engine")),
+      true
+    );
+
+    // Without an alternative engine (for example ClearKey) the same-engine retry stays.
+    playCalls.length = 0;
+    alternativeEngine = null;
+    const sameEngineScreen = makeScreen();
+    assert.equal(sameEngineScreen.recoverValidatedPlaybackOnStall(), true);
+    assert.equal(playCalls.length, 1);
+    assert.equal(playCalls[0].options.forceEngine, "hls.js");
+    assert.equal(sameEngineScreen.postValidationSameEngineRecoveryAttempts, 1);
+
+    // Live playback keeps the existing same-engine recovery.
+    playCalls.length = 0;
+    alternativeEngine = "tizen-avplay";
+    controller.isLivePlaybackItemType = () => true;
+    const liveScreen = makeScreen();
+    assert.equal(liveScreen.recoverValidatedPlaybackOnStall(), true);
+    assert.equal(playCalls.length, 1);
+    assert.equal(playCalls[0].options.forceEngine, "hls.js");
+  } finally {
+    console.warn = prevWarn;
+  }
+});
+
+test("5c. webOS post-first-frame stall waits for an active audio conversion instead of restarting the source", async () => {
+  const fakeTimers = createFakeTimers();
+  let conversionBuffering = true;
+  const playCalls = [];
+  const warnings = [];
+
+  const internals = {
+    PlayerController: {
+      playbackEngine: "native-file",
+      getPlaybackReadyState: () => 1,
+      getLastPlaybackErrorCode: () => 0,
+      getLastHlsErrorDetail: () => "",
+      getLastHlsErrorDiagnostic: () => null,
+      getAlternativePlaybackEngine: () => null,
+      isWebOsDtsAudioBuffering: () => conversionBuffering,
+      video: { readyState: 1, networkState: 2 }
+    },
+    isRecoverableHlsFragmentTimeout: () => false,
+    isExpiredStreamUrl: () => false,
+    isTerminalHlsHttpStatus: () => false,
+    Environment: { isWebOS: () => true, isTizen: () => false },
+    WEBOS_NATIVE_STARTUP_LOADING_EXTENSION_MS: 10000,
+    WEBOS_HLS_PLAYBACK_RECOVERY_MAX_ATTEMPTS: 2,
+    logEngineFsDebug: () => {},
+    t: (_k, _p, f) => f || ""
+  };
+
+  const methods38 = loadFactory(player38Source, "createPlayerScreenMethods38", internals, {
+    setTimeout: fakeTimers.setTimeout,
+    clearTimeout: fakeTimers.clearTimeout
+  })();
+
+  const screen = {
+    ...methods38,
+    activePlaybackUrl: "https://cdn.example/remux.mkv",
+    hasPresentedPlaybackFrame: true,
+    loadingVisible: false,
+    bufferingActive: true,
+    paused: false,
+    streamCandidates: [{ id: "s1" }, { id: "s2" }],
+    currentEngineFsStream: null,
+    isExternalFrameMode: () => false,
+    clearPlaybackStallGuard() {
+      if (this.playbackStallTimer) {
+        fakeTimers.clearTimeout(this.playbackStallTimer);
+        this.playbackStallTimer = null;
+      }
+    },
+    getPlaybackStallTimeoutMs: () => 12000,
+    isPlaybackEngineValidated: () => false,
+    tryServerPlaybackFallback: () => false,
+    releaseStartupAudioGate: () => {},
+    clearBufferingSpinnerTimer() {},
+    updateLoadingVisibility() {},
+    dismissPauseOverlay() {},
+    updateMediaSessionPlaybackState() {},
+    setControlsVisible() {},
+    getStreamCandidateByUrl: () => ({ id: "s1" }),
+    getCurrentStreamCandidate: () => ({ id: "s1" }),
+    mediaErrorMessage: () => "Playback error",
+    formatPlaybackErrorForSources: (msg) => msg,
+    playStreamByUrl: (url, options) => {
+      playCalls.push({ url, options });
+    },
+    openSourcesPanel() {},
+    renderSourcesPanel() {},
+    updateUiTick() {}
+  };
+
+  const previousWarn = console.warn;
+  console.warn = (...args) => {
+    warnings.push(args);
+  };
+  try {
+    screen.schedulePlaybackStallGuard();
+    fakeTimers.runAll();
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.equal(playCalls.length, 0, "active conversion must not be torn down by the stall guard");
+    assert.equal(warnings.length, 0);
+    assert.equal(
+      fakeTimers.timers.size,
+      1,
+      "the guard is rescheduled while conversion is buffering"
+    );
+
+    conversionBuffering = false;
+    fakeTimers.runAll();
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.equal(playCalls.length, 1);
+    assert.equal(playCalls[0].url, "https://cdn.example/remux.mkv");
+  } finally {
+    console.warn = previousWarn;
+  }
+});
+
 test("6. PlayerController.resume detects dead AVPlay / stopped session and PlayerScreen.togglePauseLocally stays synced", () => {
   const events = [];
   let avplayState = "NONE";
@@ -802,7 +1227,8 @@ test("6. PlayerController.resume detects dead AVPlay / stopped session and Playe
     dismissPauseOverlay() {},
     updateMediaSessionPlaybackState() {},
     setControlsVisible() {},
-    renderControlButtons() {}
+    renderControlButtons() {},
+    schedulePauseOverlay() {}
   };
 
   resumeReturnValue = false;
@@ -822,5 +1248,31 @@ test("6. PlayerController.resume detects dead AVPlay / stopped session and Playe
     screenStub.paused,
     false,
     "failed resume that armed connection retry sets screen.paused = false"
+  );
+
+  // Case E: a pause during the startup gate stays paused; the gate is released
+  // by the loading heartbeat without resuming (covered in the gate test).
+  const releaseCalls = [];
+  screenStub.startupAudioGateActive = true;
+  screenStub.releaseStartupAudioGate = (options) => releaseCalls.push(options);
+  screenStub.paused = false;
+  screenStub.togglePauseLocally();
+  assert.equal(screenStub.paused, true);
+  assert.equal(releaseCalls.length, 0);
+
+  // Case F: resuming re-arms an unconfirmed resume restore so it cannot play
+  // from 0 after the pause interrupted the seek.
+  const attemptCalls = [];
+  screenStub.pendingPlaybackRestore = { lastAttemptAt: 0 };
+  screenStub.attemptPendingPlaybackRestore = (options) => attemptCalls.push(options);
+  screenStub.paused = true;
+  resumeReturnValue = true;
+  armRetryOnResume = false;
+  screenStub.togglePauseLocally();
+  assert.equal(attemptCalls.length, 1);
+  assert.equal(attemptCalls[0].force, true);
+  assert.ok(
+    screenStub.pendingPlaybackRestore.lastAttemptAt > 0,
+    "the stale native settle no longer counts as the restore result"
   );
 });

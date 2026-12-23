@@ -3,6 +3,13 @@ import { DEFAULT_ASPECT_MODE, normalizeAspectMode } from "../../core/player/play
 
 const KEY = "deviceLocalPlayerPreferences";
 
+export const WEBOS_PLAYBACK_BUFFER_OPTIONS = [0, 64, 128, 256];
+
+export function normalizeWebOsPlaybackBufferMb(value) {
+  const number = Number(value);
+  return number === 64 || number === 128 || number === 256 ? number : 0;
+}
+
 function readPreferences() {
   const value = LocalStore.get(KEY, {});
   return value && typeof value === "object" && !Array.isArray(value) ? value : {};
@@ -20,5 +27,37 @@ export const DeviceLocalPlayerPreferences = {
     };
     LocalStore.set(KEY, next);
     return next.aspectMode;
+  },
+
+  // Android DeviceLocalPlayerPreferences: the Advanced setting makes the HUD button available in
+  // stream info, and the button turns the HUD itself on and off. Both stay on this TV.
+  isPlayerStatsHudButtonEnabled() {
+    return readPreferences().playerStatsHudEnabled === true;
+  },
+
+  setPlayerStatsHudButtonEnabled(enabled) {
+    const next = { ...readPreferences(), playerStatsHudEnabled: Boolean(enabled) };
+    if (!enabled) next.playerStatsHudActive = false;
+    LocalStore.set(KEY, next);
+  },
+
+  isPlayerStatsHudActive() {
+    return readPreferences().playerStatsHudActive === true;
+  },
+
+  setPlayerStatsHudActive(active) {
+    LocalStore.set(KEY, { ...readPreferences(), playerStatsHudActive: Boolean(active) });
+  },
+
+  // webOS progressive read-ahead buffer size, local to this TV because the RAM
+  // budget depends on the device. Auto (0) keeps the native player pipeline.
+  getWebOsPlaybackBufferMb() {
+    return normalizeWebOsPlaybackBufferMb(readPreferences().webOsPlaybackBufferMb);
+  },
+
+  setWebOsPlaybackBufferMb(mb) {
+    const next = normalizeWebOsPlaybackBufferMb(mb);
+    LocalStore.set(KEY, { ...readPreferences(), webOsPlaybackBufferMb: next });
+    return next;
   }
 };

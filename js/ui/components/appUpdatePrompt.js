@@ -1,5 +1,10 @@
 import { I18n } from "../../i18n/index.js";
+import { Platform } from "../../platform/index.js";
+import { resolveTizenSelfUpdater } from "../../core/update/tizenSelfUpdate.js";
+import { resolveWebosUpdateInstaller } from "../../core/update/webosSelfUpdate.js";
 import { NuvioDialog } from "./nuvioDialog.js";
+
+let installInProgress = false;
 
 function t(key, fallback) {
   return I18n.t(key, {}, { fallback });
@@ -59,11 +64,25 @@ export function buildReleaseNotesContent(notes, documentRef = globalThis.documen
   return container;
 }
 
-export function showAppUpdatePrompt(update, { documentRef = globalThis.document, onClose } = {}) {
-  if (!update || !documentRef?.body) {
-    return null;
-  }
+function resolveUpdateInstaller(update) {
+  if (Platform.getName() === "vega") return Promise.resolve(null);
+  return Platform.isTizen() ? resolveTizenSelfUpdater(update) : resolveWebosUpdateInstaller(update);
+}
 
+function showTizenManualInstallerNote(content, documentRef) {
+  if (!Platform.isTizen() || content.querySelector?.(".app-update-manual-note")) {
+    return;
+  }
+  const note = documentRef.createElement("div");
+  note.className = "app-update-manual-note";
+  note.textContent = t(
+    "update_tizen_manual_installer_note",
+    "This update requires a manual installation with Nuvio TV Installer: it cannot be installed directly on the TV. Once this version is installed, future ordinary updates will install automatically on the TV."
+  );
+  content.appendChild(note);
+}
+
+function buildVersionContent(update, documentRef) {
   const content = documentRef.createElement("div");
   content.className = "app-update-content";
 
@@ -79,7 +98,58 @@ export function showAppUpdatePrompt(update, { documentRef = globalThis.document,
 
   const notes = buildReleaseNotesContent(update.notes, documentRef);
   content.appendChild(notes);
+  return { content, notes };
+}
 
+function scrollNotes(notes, direction) {
+  const previous = notes.scrollTop;
+  notes.scrollTop += direction * Math.max(120, Math.round(notes.clientHeight * 0.7));
+  return notes.scrollTop !== previous;
+}
+
+// Shown once after a Tizen TV installed an update by itself.
+export function showAppUpdatedNotice(update, { documentRef = globalThis.document } = {}) {
+  if (!update || !documentRef?.body) {
+    return null;
+  }
+  const { content, notes } = buildVersionContent(update, documentRef);
+  let dialog = null;
+  dialog = new NuvioDialog({
+    title: t("update_applied_title", "Nuvio TV has been updated"),
+    subtitle: update.shellChanged
+      ? t(
+          "update_applied_installer_note",
+          "Update installed. App name, icon or bundled services need Nuvio TV Installer to apply. Automatic updates keep working; reinstall only if you want them."
+        )
+      : "",
+    widthVw: 52.1,
+    panelClassName: "app-update-dialog",
+    actionsClassName: "app-update-actions",
+    content,
+    onVerticalNavigate: (direction) => scrollNotes(notes, direction),
+    buttons: [{ key: "ok", label: "OK", onAction: () => dialog?.destroy() }],
+    onDismiss: () => {
+      dialog = null;
+    }
+  });
+  dialog.mount(documentRef.body);
+  return dialog;
+}
+
+export function showAppUpdatePrompt(
+  update,
+  { documentRef = globalThis.document, onClose, resolveInstaller = resolveUpdateInstaller } = {}
+) {
+  if (!update || !documentRef?.body) {
+    return null;
+  }
+
+  const { content, notes } = buildVersionContent(update, documentRef);
+
+  const error = documentRef.createElement("div");
+  error.className = "nuvio-dialog-error";
+
+  let installer = null;
   let dialog = null;
   let closed = false;
   const notifyClosed = () => {
@@ -98,6 +168,38 @@ export function showAppUpdatePrompt(update, { documentRef = globalThis.document,
     activeDialog?.destroy();
   };
 
+  const install = async () => {
+    if (installInProgress || !installer) {
+      return;
+    }
+    installInProgress = true;
+    error.parentNode?.removeChild(error);
+    const setLabel = (text) => dialog?.setButtonLabel("install", text);
+    const downloading = t("update_downloading_ellipsis", "Downloading…");
+    setLabel(downloading);
+    try {
+      // webOS closes the app and Tizen reloads it, so this usually never resolves.
+      await installer.install(({ installing, percent }) => {
+        if (installing) {
+          setLabel(t("update_installing_ellipsis", "Installing…"));
+        } else {
+          setLabel(percent === null ? downloading : `${downloading} ${percent}%`);
+        }
+      });
+      close();
+    } catch (failure) {
+      console.warn("Update install failed", failure);
+      error.textContent = t(
+        "update_homebrew_failed",
+        "The update could not be installed. Try again, or use Nuvio TV Installer."
+      );
+      content.appendChild(error);
+      setLabel(t("action_retry", "Retry"));
+    } finally {
+      installInProgress = false;
+    }
+  };
+
   dialog = new NuvioDialog({
     title: t("update_title", "App Update"),
     subtitle: t(
@@ -108,11 +210,7 @@ export function showAppUpdatePrompt(update, { documentRef = globalThis.document,
     panelClassName: "app-update-dialog",
     actionsClassName: "app-update-actions",
     content,
-    onVerticalNavigate(direction) {
-      const previous = notes.scrollTop;
-      notes.scrollTop += direction * Math.max(120, Math.round(notes.clientHeight * 0.7));
-      return notes.scrollTop !== previous;
-    },
+    onVerticalNavigate: (direction) => scrollNotes(notes, direction),
     buttons: [
       {
         key: "ok",
@@ -126,5 +224,44 @@ export function showAppUpdatePrompt(update, { documentRef = globalThis.document,
     }
   });
   dialog.mount(documentRef.body);
+
+  // Probe Homebrew Channel after the prompt is already visible, then upgrade it.
+  if (!installInProgress) {
+    resolveInstaller(update)
+      .then((resolved) => {
+        if (closed) {
+          return;
+        }
+        if (!resolved) {
+          showTizenManualInstallerNote(content, documentRef);
+          return;
+        }
+        installer = resolved;
+        dialog?.setSubtitle(
+          Platform.isTizen()
+            ? t(
+                "update_tizen_self_available",
+                "Install this update directly on the TV. The app restarts when it is done."
+              )
+            : t(
+                "update_homebrew_available",
+                "Install this update through Homebrew Channel. The app closes when it is done."
+              )
+        );
+        dialog?.setButtons(
+          [
+            { key: "install", label: t("update_install", "Install"), onAction: install },
+            { key: "close", label: t("update_close", "Close"), onAction: close }
+          ],
+          { actionsClassName: "app-update-actions app-update-actions-install" }
+        );
+      })
+      .catch(() => {
+        if (!closed) {
+          showTizenManualInstallerNote(content, documentRef);
+        }
+      });
+  }
+
   return dialog;
 }

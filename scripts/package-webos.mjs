@@ -1,4 +1,4 @@
-import { access, cp, mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
+import { access, cp, mkdir, readFile, readdir, rename, rm, writeFile } from "node:fs/promises";
 import { constants as fsConstants } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -7,6 +7,7 @@ import { readAppMetadata, syncVersionFiles } from "./appMetadata.mjs";
 import { compatibilityPolicy } from "./compatibilityPolicy.mjs";
 import { runWebOsToolsBinary } from "./aresCli.mjs";
 import { pruneCssFileForPlatform } from "./pruneCssForPlatform.mjs";
+import { buildWebOsUiPlaneBootScript, buildWebOsUiPlaneCss } from "./webosUiPlaneCss.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const rootDir = path.resolve(__dirname, "..");
@@ -33,9 +34,17 @@ const webOsRuntimeScriptPath = "assets/libs/webOSTV.js";
 async function assertDistExists() {
   try {
     await access(path.join(distDir, "app.bundle.js"), fsConstants.R_OK);
+    await access(path.join(distDir, "app.bundle.legacy.js"), fsConstants.R_OK);
+    await access(path.join(distDir, "core-js.legacy.bundle.js"), fsConstants.R_OK);
     await access(path.join(distDir, "appinfo.json"), fsConstants.R_OK);
   } catch {
     throw new Error(`Build output not found at ${distDir}. Run "npm run build" first.`);
+  }
+  const chunkEntries = await readdir(path.join(distDir, "chunks")).catch(() => []);
+  if (!chunkEntries.some((name) => name.endsWith(".js"))) {
+    throw new Error(
+      `Route chunks not found in ${path.join(distDir, "chunks")}. Run "npm run build" first.`
+    );
   }
 }
 
@@ -153,30 +162,33 @@ function buildWebOsIndexHtml({ webOsScriptPath = "" } = {}) {
   const compatibilityOptions = JSON.stringify({
     platform: "webos",
     minVersion: Number.parseInt(compatibilityPolicy.webOsRequiredVersion, 10),
-    minChrome: compatibilityPolicy.webOsChromiumVersion,
-    requiredLabel: `LG webOS ${compatibilityPolicy.webOsRequiredVersion}+ · Chromium ${compatibilityPolicy.webOsChromiumVersion}+ (${compatibilityPolicy.webOsSupportYear}+)`
+    minChrome: compatibilityPolicy.legacyChromiumVersion,
+    requiredLabel: `LG webOS ${compatibilityPolicy.webOsRequiredVersion}+ · Chromium ${compatibilityPolicy.legacyChromiumVersion}+ (${compatibilityPolicy.webOsSupportYear}+)`
   });
 
   return `<!DOCTYPE html>
-<html lang="en" class="no-flex-gap no-css-math no-backdrop-filter no-aspect-ratio">
+<html lang="en" class="no-flex-gap no-css-grid no-css-math no-backdrop-filter no-aspect-ratio">
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <meta http-equiv="X-UA-Compatible" content="IE=edge" />
   <title>${appName}</title>
+  <link rel="preload" as="image" href="assets/brand/ic_splash_logo.webp" />
   <script src="assets/runtime/webos-timezone-shim.js"></script>
   <script src="assets/runtime/legacy-features.js"></script>
-  <link rel="stylesheet" href="css/bundle.css" />
+  <script>
+    ${buildWebOsUiPlaneBootScript()}
+  </script>
 </head>
 <body>
   <script src="boot-guard.js"></script>
-  <script src="core-js.bundle.js" onerror="window.NuvioBootGuard &amp;&amp; window.NuvioBootGuard.scriptFailed(this.src)"></script>
+  <script>window.NuvioBootGuard.writeCoreJsScript(false);</script>
   <script>window.__NUVIO_PLATFORM__ = "webos";</script>
   <script>window.__NUVIO_WEBOS_PLUGIN_SERVICE_ENABLED__ = true; window.__NUVIO_WEBOS_PLUGIN_SERVICE_ID__ = "${webOsPluginServiceId}";</script>
   <script src="nuvio.env.js"></script>
 ${webOsScriptTag}  <script>
     window.NuvioBootGuard.runCompatibilityGate(${compatibilityOptions}, function startNuvioApp() {
-      window.NuvioBootGuard.loadScript("app.bundle.js");
+      window.NuvioBootGuard.loadScript(window.NuvioBootGuard.resolveAppBundle());
     });
   </script>
 </body>
@@ -187,7 +199,16 @@ ${webOsScriptTag}  <script>
 async function stageApp(resolution) {
   const { version } = await readAppMetadata();
   await cp(distDir, appStageDir, { recursive: true });
-  await pruneCssFileForPlatform(path.join(appStageDir, "css", "bundle.css"), "webos");
+  const bundleCssPath = path.join(appStageDir, "css", "bundle.css");
+  await pruneCssFileForPlatform(bundleCssPath, "webos");
+  await writeFile(
+    path.join(appStageDir, "css", "bundle-plane.css"),
+    await buildWebOsUiPlaneCss(await readFile(bundleCssPath, "utf8"), {
+      from: bundleCssPath,
+      to: path.join(appStageDir, "css", "bundle-plane.css")
+    }),
+    "utf8"
+  );
 
   const appInfoPath = path.join(appStageDir, "appinfo.json");
   const appInfo = JSON.parse(await readFile(appInfoPath, "utf8"));
@@ -266,7 +287,12 @@ async function stageService() {
     cp(
       path.join(webOsServiceSourceDir, "runtime", "media-http.cjs"),
       path.join(serviceStageDir, "runtime", "media-http.cjs")
-    )
+    ),
+    cp(
+      path.join(rootDir, "services", "tizen", "runtime", "usenet-provider-tune.cjs"),
+      path.join(serviceStageDir, "runtime", "usenet-provider-tune.cjs")
+    ),
+    cp(path.join(rootDir, "services", "plugin-ca.pem"), path.join(serviceStageDir, "plugin-ca.pem"))
   ]);
 
   await build({

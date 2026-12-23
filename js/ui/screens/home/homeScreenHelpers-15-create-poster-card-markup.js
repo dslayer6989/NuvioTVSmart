@@ -76,7 +76,12 @@ import { I18n } from "../../../i18n/index.js";
 
 import { localizedGenreLabel } from "../../../i18n/genreLabels.js";
 
-import { buildWatchedTitleIdSet, isTitleItemWatched, renderTitleWatchedBadge } from "../../components/watchedTitleBadge.js";
+import {
+  buildWatchedTitleIdSet,
+  isTitleItemWatched,
+  renderTitleStatusBadge,
+  renderTitleWatchedBadge
+} from "../../components/watchedTitleBadge.js";
 
 import { buildModernRowKey, MODERN_HOME_CONSTANTS, renderModernHomeLayout } from "./modernHomeLayout.js";
 
@@ -306,6 +311,7 @@ export function createPosterCardMarkup(
   const useLandscapePoster = layoutMode === "modern" && preferLandscapePoster;
   const landscapeVisualSrc = firstNonEmpty(
     preferredLandscapePosterSrc,
+    normalized.frozenBackdropUrl,
     normalized.background,
     normalized.backdrop,
     normalized.backdropUrl,
@@ -317,9 +323,48 @@ export function createPosterCardMarkup(
     : firstNonEmpty(preferredLandscapePosterSrc, normalized.background, normalized.backdrop, normalized.backdropUrl, normalized.poster);
   const rawPosterSrc = useLandscapePoster
     ? landscapeVisualSrc
-    : firstNonEmpty(normalized.poster, normalized.thumbnail, preferredLandscapePosterSrc, normalized.backdrop, normalized.backdropUrl);
+    : firstNonEmpty(
+        normalized.poster,
+        normalized.thumbnail,
+        normalized.background,
+        preferredLandscapePosterSrc,
+        normalized.backdrop,
+        normalized.backdropUrl
+      );
   const backdropSrc = normalizeTmdbBackdropUrl(rawBackdropSrc);
   const posterSrc = useLandscapePoster ? backdropSrc : normalizeTmdbPosterUrl(rawPosterSrc);
+  // Android retries alternate artwork when the card's current image fails
+  // (custom landscape posters and failing addon fields included) instead of
+  // leaving the card blank while the rest of the row loads.
+  const normalizePosterFallbackUrl = useLandscapePoster ? normalizeTmdbBackdropUrl : normalizeTmdbPosterUrl;
+  const posterFallbackSources = (
+    useLandscapePoster
+      ? [
+          normalized.rawLandscapePosterUrl,
+          normalized.background,
+          normalized.backdrop,
+          normalized.backdropUrl,
+          normalized.frozenBackdropUrl,
+          preferredLandscapePosterSrc,
+          normalized.poster,
+          normalized.thumbnail,
+          normalized.rawPosterUrl
+        ]
+      : [
+          normalized.rawPosterUrl,
+          normalized.poster,
+          normalized.thumbnail,
+          normalized.background,
+          normalized.backdrop,
+          normalized.backdropUrl,
+          normalized.landscapePoster,
+          normalized.rawLandscapePosterUrl
+        ]
+  )
+    .map((source) => normalizePosterFallbackUrl(source))
+    .filter((source) => source && source !== posterSrc);
+  const posterFallbackQueue = encodeHeroBackdropFallbacks(uniqueNonEmptyValues(posterFallbackSources));
+  const posterFallbackAttributes = `${posterFallbackQueue ? ` data-fallback-srcs="${escapeAttribute(posterFallbackQueue)}"` : ""} onerror="${buildImageFallbackErrorHandler()}"`;
   const expandedVisualSrc = firstNonEmpty(backdropSrc, posterSrc);
   const expandedClass = isExpanded ? " is-expanded" : "";
   const landscapeClass = useLandscapePoster ? " is-landscape" : "";
@@ -327,7 +372,13 @@ export function createPosterCardMarkup(
   const focusableClass = isLoading ? "" : " focusable";
   const loadingClass = isLoading ? " home-poster-card-loading" : "";
   const shouldShowLabels = showLabels && !isLoading && !suppressPosterText;
-  const watchedBadge = !isLoading && isTitleItemWatched(normalized, watchedTitleIds) ? renderTitleWatchedBadge() : "";
+  const watchedBadge = !isLoading
+    ? typeof renderTitleStatusBadge === "function"
+      ? renderTitleStatusBadge(normalized, watchedTitleIds)
+      : isTitleItemWatched(normalized, watchedTitleIds)
+        ? renderTitleWatchedBadge()
+        : ""
+    : "";
   const titleWidths = [116, 128, 104, 132, 120, 140, 110, 124, 136, 112];
   const subtitleWidths = [82, 96, 74, 90, 88, 100, 80, 94, 86, 92];
   const safeIndex = Math.max(0, Number(itemIndex) || 0);
@@ -364,7 +415,7 @@ export function createPosterCardMarkup(
       <div class="home-poster-frame">
         ${
           !isLoading && posterSrc
-            ? `<img class="content-poster" ${buildLazyImageAttributes(posterSrc, { defer: deferPosterImages })} alt="" data-original-poster="${escapeAttribute((useLandscapePoster ? normalized.rawLandscapePosterUrl : normalized.rawPosterUrl) || "")}" />`
+            ? `<img class="content-poster" ${buildLazyImageAttributes(posterSrc, { defer: deferPosterImages })} alt=""${posterFallbackAttributes} />`
             : '<div class="content-poster placeholder"></div>'
         }
         ${

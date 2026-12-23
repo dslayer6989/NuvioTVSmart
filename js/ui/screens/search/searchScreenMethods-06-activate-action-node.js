@@ -1,4 +1,5 @@
 /* eslint-disable no-unused-vars */
+import { requestAppExit } from "../../navigation/appExit.js";
 import * as internals from "./searchScreen.js";
 
 export function createSearchScreenMethods06() {
@@ -12,7 +13,8 @@ export function createSearchScreenMethods06() {
     isSelectedSidebarAction,
     isRootSidebarNode,
     setModernSidebarPillIconOnly,
-    clamp
+    clamp,
+    buildRowStateKey
   } = internals;
 
   return {
@@ -26,6 +28,7 @@ export function createSearchScreenMethods06() {
       if (action === "openCatalogSeeAll") this.openCatalogSeeAllFromNode(node);
       if (action === "openDiscover" && this.layoutPrefs?.discoverLocation === "in_search") Router.navigate("discover");
       if (action === "openVoice") this.handleVoiceSearch();
+      if (action === "clearSearchQuery") this.clearSearchQuery();
       if (action === "runRecentSearch") void this.runRecentSearchFromNode(node);
       if (action === "clearSearchHistory") this.clearSearchHistory();
       if (action === "removeRecentSearch") this.removeRecentSearchFromNode(node);
@@ -148,8 +151,13 @@ export function createSearchScreenMethods06() {
       });
     },
     openCatalogSeeAllFromNode(node) {
+      const rows = Array.isArray(this.rows) ? this.rows : [];
       const rowIndex = Math.max(0, Number(node?.dataset?.rowIndex || 0));
-      const sourceRow = this.rows?.[rowIndex] || null;
+      const rowKey = String(node?.dataset?.rowKey || "");
+      // Rows that finish late are inserted above rows already on screen, which
+      // keep their old data-row-index, so look the row up by its key first.
+      const sourceRow =
+        (rowKey && rows.find((row, index) => (row.stateKey || buildRowStateKey(row, index)) === rowKey)) || rows[rowIndex] || null;
       Router.navigate("catalogSeeAll", {
         addonBaseUrl: node.dataset.addonBaseUrl || "",
         addonId: node.dataset.addonId || "",
@@ -187,7 +195,7 @@ export function createSearchScreenMethods06() {
           return;
         }
         if (this.focusZone === "sidebar") {
-          Platform.exitApp();
+          requestAppExit();
         } else {
           await this.openSidebar();
         }
@@ -292,6 +300,7 @@ export function createSearchScreenMethods06() {
         action === "openDetail" ||
         action === "openCatalogSeeAll" ||
         action === "runRecentSearch" ||
+        action === "clearSearchQuery" ||
         action === "clearSearchHistory" ||
         action === "removeRecentSearch"
       ) {

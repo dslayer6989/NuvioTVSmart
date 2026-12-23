@@ -1,4 +1,14 @@
 import { syncHtmlSubtitleClearance } from "./subtitleOverlayClearance.js";
+import { ensureSubtitleFontFace } from "../../../core/player/subtitleFonts.js";
+
+function formatSubtitleOffsetVh(value) {
+  const plane = globalThis.__NUVIO_WEBOS_UI_PLANE__;
+  if (plane?.height > 0) {
+    const px = (Number(value) / 100) * Number(plane.height);
+    return `${px.toFixed(2)}px`;
+  }
+  return `${Number(value).toFixed(2)}vh`;
+}
 /* eslint-disable no-unused-vars */
 import * as internals from "./playerScreenContext.js";
 
@@ -173,6 +183,8 @@ export function createPlayerScreenMethods24() {
             playerTitle: this.params?.playerTitle || this.params?.itemId,
             playerSubtitle: nextEpisode.episodeTitle || nextEpisode.episodeLabel || "",
             playerEpisodeTitle: nextEpisode.episodeTitle || "",
+            playerReleaseYear: this.params?.playerReleaseYear || this.params?.year || "",
+            year: this.params?.year || this.params?.playerReleaseYear || "",
             playerBackdropUrl: this.params?.playerBackdropUrl || null,
             playerLogoUrl: this.params?.playerLogoUrl || null,
             episodes: this.episodes || [],
@@ -320,6 +332,9 @@ export function createPlayerScreenMethods24() {
         ? outlineShadow || "none"
         : [outlineShadow, boldShadow].filter(Boolean).join(", ") || "none";
       const chosenFontFamily = SubtitleAppearance.subtitleFontFamilyCss(style.fontId);
+      if (SubtitleAppearance.isCustomSubtitleFontId?.(style.fontId)) {
+        void ensureSubtitleFontFace(style.fontId).catch(() => null);
+      }
       const htmlSubtitleFontFamily =
         chosenFontFamily ||
         (Environment.isWebOS()
@@ -363,14 +378,14 @@ export function createPlayerScreenMethods24() {
       }
       uiRoot.style.setProperty("--player-subtitle-font-weight", subtitleFontWeight);
       uiRoot.style.setProperty("--player-subtitle-shadow", htmlSubtitleShadow);
-      uiRoot.style.setProperty("--player-subtitle-offset", `${verticalOffsetVh.toFixed(2)}vh`);
+      uiRoot.style.setProperty("--player-subtitle-offset", formatSubtitleOffsetVh(verticalOffsetVh));
       video.style.setProperty("--player-subtitle-color", subtitleColor);
       video.style.setProperty("--player-subtitle-background", hdrStyle.backgroundColor);
       video.style.setProperty("--player-subtitle-outline-color", outlineColor);
       video.style.setProperty("--player-subtitle-font-size", `${subtitleFontSize}%`);
       video.style.setProperty("--player-subtitle-font-weight", subtitleFontWeight);
       video.style.setProperty("--player-subtitle-shadow", subtitleShadow);
-      video.style.setProperty("--player-subtitle-offset", `${residualOffsetVh.toFixed(2)}vh`);
+      video.style.setProperty("--player-subtitle-offset", formatSubtitleOffsetVh(residualOffsetVh));
       this.refreshSubtitleCueStyles();
       syncHtmlSubtitleClearance(this);
       this.renderBitmapSubtitleAtCurrentTime({ force: true });

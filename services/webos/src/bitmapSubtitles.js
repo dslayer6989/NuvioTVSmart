@@ -4,6 +4,38 @@ var https = require("https");
 var net = require("net");
 var zlib = require("zlib");
 
+// Tizen 5.0/5.5 run this reader on Node 4.4.3 (packaged as
+// embedded-text-subtitle-parser.cjs and bundled into audio-transcode.cjs).
+// That Node's built-in roots predate current CAs such as ISRG Root X1, so
+// HTTPS reads from those hosts fail with "unable to get local issuer
+// certificate" (#1984). Verify against the Mozilla roots the package already
+// ships for plugin-http.cjs. Kept inline because this module is shared with
+// webOS and bundled for Tizen; same logic as
+// services/tizen/runtime/legacy-trusted-ca.cjs. Node 6+ keeps its default store.
+var legacyTrustedCaList;
+
+function legacyTrustedCa() {
+  var version = (typeof process !== "undefined" && process.versions && process.versions.node) || "";
+  var major = Number(String(version).split(".")[0]) || 0;
+  if (!(major > 0 && major < 6)) return null;
+  if (legacyTrustedCaList === undefined) {
+    legacyTrustedCaList = null;
+    try {
+      // services/webos/src and services/tizen/runtime both resolve to
+      // services/plugin-ca.pem.
+      var pem = require("fs").readFileSync(
+        require("path").join(__dirname, "..", "..", "plugin-ca.pem"),
+        "utf8"
+      );
+      legacyTrustedCaList =
+        pem.match(/-----BEGIN CERTIFICATE-----[\s\S]+?-----END CERTIFICATE-----/g) || null;
+    } catch (_) {
+      legacyTrustedCaList = null;
+    }
+  }
+  return legacyTrustedCaList;
+}
+
 function parseUrl(input, base) {
   if (typeof urlModule.URL === "function") {
     return base ? new urlModule.URL(input, base) : new urlModule.URL(input);
@@ -53,6 +85,12 @@ var MAX_TEXT_CUE_DURATION_MS = 30000;
 var MAX_CONCURRENT_CLUSTER_REQUESTS = 3;
 var MAX_CONCURRENT_CUED_BLOCK_REQUESTS = 6;
 var MAX_TEXT_SUBTITLE_TIMELINE_CUES = 12000;
+var PGS_SILENCE_BOUNDARY_MS = 10000;
+var PGS_MIN_DISPLAY_DURATION_MS = 150;
+var PGS_MAX_DISPLAY_DURATION_MS = 10000;
+var PGS_MIN_EXPLICIT_DIALOGUE_DURATION_MS = 400;
+var LAST_MKV_CUE_ESTIMATED_DURATION_MS = 2000;
+var MAX_MKV_INTER_CUE_ESTIMATED_DURATION_MS = 4000;
 var PGS_SYNC_SCAN_BATCH_CUES = 8;
 var PGS_MAX_SYNC_SCAN_CUES = 96;
 var PGS_MAX_SYNC_LOOKBACK_MS = 15 * 60 * 1000;
@@ -235,6 +273,24 @@ function destroyClientRequest(req, error) {
   }
 }
 
+function createRangeAgents() {
+  var options = { keepAlive: true, maxSockets: 4, maxFreeSockets: 2, keepAliveMsecs: 1000 };
+  return {
+    "http:": new http.Agent(options),
+    "https:": new https.Agent(options)
+  };
+}
+
+// Range readers such as audioTranscode fetch consecutive source units; a
+// shared keep-alive agent avoids a TCP/TLS handshake and slow start per unit.
+function createRangeRequestContext() {
+  return {
+    cancelled: false,
+    requests: new Set(),
+    agents: createRangeAgents()
+  };
+}
+
 function requestRange(url, start, end, maxBytes, redirects, requestContext) {
   var redirectCount = Number(redirects || 0);
   return new Promise(function (resolve, reject) {
@@ -276,11 +332,19 @@ function requestRange(url, start, end, maxBytes, redirects, requestContext) {
         "User-Agent": "NuvioTV/bitmap-subtitles"
       }
     };
+    if (requestContext && requestContext.agents) {
+      var rangeAgent = requestContext.agents[parsed.protocol];
+      if (rangeAgent) requestOptions.agent = rangeAgent;
+    }
     if (parsed.auth) {
       requestOptions.auth = parsed.auth;
     } else if (parsed.username || parsed.password) {
       requestOptions.auth =
         decodeURIComponent(parsed.username || "") + ":" + decodeURIComponent(parsed.password || "");
+    }
+    if (parsed.protocol === "https:") {
+      var trustedCa = legacyTrustedCa();
+      if (trustedCa) requestOptions.ca = trustedCa;
     }
     if (typeof net.getDefaultAutoSelectFamilyAttemptTimeout === "function") {
       // Node 20 can abandon a viable IPv4 connection after 250 ms, then
@@ -322,10 +386,14 @@ function requestRange(url, start, end, maxBytes, redirects, requestContext) {
       if (statusCode !== 206 && !(statusCode === 200 && start === 0)) {
         res.resume();
         if (requestContext) requestContext.requests.delete(req);
+        var isRangeUnsupported =
+          statusCode === 200 || statusCode === 405 || statusCode === 416 || statusCode === 501;
         finishReject(
           bitmapSubtitleError(
-            "RANGE_UNAVAILABLE",
-            "Bitmap subtitle source did not honor HTTP Range",
+            isRangeUnsupported ? "RANGE_UNAVAILABLE" : "RANGE_HTTP_ERROR",
+            isRangeUnsupported
+              ? "Bitmap subtitle source did not honor HTTP Range"
+              : "Bitmap subtitle source returned HTTP " + statusCode,
             { statusCode: statusCode }
           )
         );
@@ -898,9 +966,217 @@ function selectTimelineTextTrack(metadata, trackNumber, trackOrdinal) {
   return best;
 }
 
+function buildDefaultBitmapTimelineCues(cues) {
+  var starts = cues.map(function (cue) {
+    return Math.max(0, Math.round(Number(cue.startMs) || 0));
+  });
+  var durations = cues.map(function (cue) {
+    var durationMs = Number(cue.durationMs);
+    return Number.isFinite(durationMs) && durationMs > 0 ? Math.round(durationMs) : 0;
+  });
+  var result = [];
+  for (var index = 0; index < starts.length; index += 1) {
+    var startMs = starts[index];
+    var explicit = durations[index];
+    var durationMs = explicit > 0 ? explicit : LAST_MKV_CUE_ESTIMATED_DURATION_MS;
+    if (!(explicit > 0) && index + 1 < starts.length && starts[index + 1] > startMs) {
+      durationMs = Math.max(
+        1,
+        Math.min(MAX_MKV_INTER_CUE_ESTIMATED_DURATION_MS, starts[index + 1] - startMs)
+      );
+    }
+    result.push({ startMs: startMs, durationMs: Math.max(1, durationMs) });
+  }
+  return result;
+}
+
+function pgsDurationPenalty(durationMs) {
+  if (durationMs < 150) return 2.5;
+  if (durationMs < 350) return 0.5;
+  if (durationMs <= 6500) return 0;
+  if (durationMs <= 8500) return 0.35;
+  return 1;
+}
+
+function emitPgsRunCues(starts, durations, runStart, runEnd, outCues) {
+  var length = runEnd - runStart + 1;
+  if (length === 1) {
+    var singleStart = starts[runStart];
+    var singleExplicit = durations[runStart];
+    var singleDuration =
+      singleExplicit >= PGS_MIN_EXPLICIT_DIALOGUE_DURATION_MS
+        ? singleExplicit
+        : LAST_MKV_CUE_ESTIMATED_DURATION_MS;
+    outCues.push({ startMs: singleStart, durationMs: Math.max(1, singleDuration) });
+    return;
+  }
+  var fastPath = (length & 1) === 0;
+  if (fastPath) {
+    for (var pairIndex = 0; pairIndex < length; pairIndex += 2) {
+      var gap = starts[runStart + pairIndex + 1] - starts[runStart + pairIndex];
+      if (gap < PGS_MIN_DISPLAY_DURATION_MS || gap > PGS_MAX_DISPLAY_DURATION_MS) {
+        fastPath = false;
+        break;
+      }
+    }
+  }
+  if (fastPath) {
+    for (var index = runStart; index < runEnd; index += 2) {
+      var displayStart = starts[index];
+      var clearStart = starts[index + 1];
+      var explicit = durations[index];
+      var endTimeMs =
+        explicit >= PGS_MIN_EXPLICIT_DIALOGUE_DURATION_MS
+          ? Math.min(displayStart + explicit, clearStart)
+          : clearStart;
+      if (endTimeMs > displayStart) {
+        outCues.push({ startMs: displayStart, durationMs: endTimeMs - displayStart });
+      }
+    }
+    return;
+  }
+  var costOff = [];
+  var costOn = [];
+  var prevOffFromOn = [];
+  var prevOnReplace = [];
+  for (var init = 0; init < length; init += 1) {
+    costOff.push(Infinity);
+    costOn.push(Infinity);
+    prevOffFromOn.push(-1);
+    prevOnReplace.push(false);
+  }
+  costOn[0] = 0;
+  for (var k = 1; k < length; k += 1) {
+    var currentStart = starts[runStart + k];
+    var previousStart = starts[runStart + k - 1];
+    var dt = currentStart - previousStart;
+    var penalty = pgsDurationPenalty(dt);
+    if (isFinite(costOn[k - 1]) && dt <= PGS_MAX_DISPLAY_DURATION_MS) {
+      var offCost = costOn[k - 1] + penalty;
+      if (offCost < costOff[k]) {
+        costOff[k] = offCost;
+        prevOffFromOn[k] = k - 1;
+      }
+    }
+    if (k >= 2 && isFinite(costOn[k - 2])) {
+      var updateDelta = previousStart - starts[runStart + k - 2];
+      var totalDelta = currentStart - starts[runStart + k - 2];
+      if (
+        updateDelta < 300 &&
+        totalDelta >= PGS_MIN_DISPLAY_DURATION_MS &&
+        totalDelta <= PGS_MAX_DISPLAY_DURATION_MS
+      ) {
+        var replaceCost = costOn[k - 2] + 0.6 + pgsDurationPenalty(totalDelta);
+        if (replaceCost < costOff[k]) {
+          costOff[k] = replaceCost;
+          prevOffFromOn[k] = k - 2;
+        }
+      }
+    }
+    if (k < length - 1) {
+      if (isFinite(costOff[k - 1])) {
+        var onFromOff = costOff[k - 1] + (dt < 40 ? 0.4 : 0);
+        if (onFromOff < costOn[k]) {
+          costOn[k] = onFromOff;
+          prevOnReplace[k] = false;
+        }
+      }
+      if (isFinite(costOn[k - 1]) && dt <= PGS_MAX_DISPLAY_DURATION_MS) {
+        var onFromOn = costOn[k - 1] + 1.15 + penalty;
+        if (onFromOn < costOn[k]) {
+          costOn[k] = onFromOn;
+          prevOnReplace[k] = true;
+        }
+      }
+    }
+  }
+  if (!isFinite(costOff[length - 1])) {
+    for (var fallbackIndex = 0; fallbackIndex < length - 1; fallbackIndex += 1) {
+      var fallbackStart = starts[runStart + fallbackIndex];
+      var fallbackEnd = Math.min(
+        starts[runStart + fallbackIndex + 1],
+        fallbackStart + MAX_MKV_INTER_CUE_ESTIMATED_DURATION_MS
+      );
+      if (fallbackEnd > fallbackStart) {
+        outCues.push({
+          startMs: fallbackStart,
+          durationMs: fallbackEnd - fallbackStart
+        });
+      }
+    }
+    return;
+  }
+  var runCues = [];
+  var cursor = length - 1;
+  var stateOff = true;
+  while (cursor > 0) {
+    if (stateOff) {
+      var displayIndex = prevOffFromOn[cursor];
+      if (displayIndex < 0) break;
+      var runStartMs = starts[runStart + displayIndex];
+      var runEndMs = starts[runStart + cursor];
+      if (runEndMs > runStartMs) {
+        runCues.push({ startMs: runStartMs, durationMs: runEndMs - runStartMs });
+      }
+      cursor = displayIndex;
+      stateOff = false;
+    } else if (prevOnReplace[cursor]) {
+      var replaceStart = starts[runStart + cursor - 1];
+      var replaceEnd = starts[runStart + cursor];
+      if (replaceEnd > replaceStart) {
+        runCues.push({
+          startMs: replaceStart,
+          durationMs: replaceEnd - replaceStart
+        });
+      }
+      cursor -= 1;
+    } else {
+      cursor -= 1;
+      stateOff = true;
+    }
+  }
+  runCues.reverse();
+  runCues.forEach(function (cue) {
+    outCues.push(cue);
+  });
+}
+
+function buildPgsTimelineCues(cues) {
+  var starts = cues
+    .map(function (cue) {
+      return Math.max(0, Math.round(Number(cue.startMs) || 0));
+    })
+    .filter(function (value) {
+      return Number.isFinite(value);
+    });
+  var durations = cues.map(function (cue) {
+    var durationMs = Number(cue.durationMs);
+    return Number.isFinite(durationMs) && durationMs > 0 ? Math.round(durationMs) : 0;
+  });
+  var count = starts.length;
+  if (count < 2) return [];
+  var plausibleExplicit = 0;
+  for (var index = 0; index < count; index += 1) {
+    if (durations[index] >= PGS_MIN_EXPLICIT_DIALOGUE_DURATION_MS) plausibleExplicit += 1;
+  }
+  var hasPlausibleExplicitDurations = plausibleExplicit * 4 >= count * 3;
+  if (hasPlausibleExplicitDurations) return buildDefaultBitmapTimelineCues(cues);
+  var output = [];
+  var runStart = 0;
+  while (runStart < count) {
+    var runEnd = runStart;
+    while (runEnd + 1 < count && starts[runEnd + 1] - starts[runEnd] <= PGS_SILENCE_BOUNDARY_MS) {
+      runEnd += 1;
+    }
+    emitPgsRunCues(starts, durations, runStart, runEnd, output);
+    runStart = runEnd + 1;
+  }
+  return output;
+}
+
 function buildTextSubtitleTimelinePayload(metadata, track) {
   var timecodeScaleMs = Number(metadata.timecodeScaleNs || 1000000) / 1000000;
-  var cues = getTrackCues(metadata, track.number)
+  var rawCues = getTrackCues(metadata, track.number)
     .map(function (cue) {
       var startMs = Math.max(0, Math.round(Number(cue.timeMs) || 0));
       var durationTicks = Number(cue.durationTicks);
@@ -918,6 +1194,13 @@ function buildTextSubtitleTimelinePayload(metadata, track) {
     .sort(function (left, right) {
       return left.startMs - right.startMs;
     });
+  var cues = rawCues;
+  if (isBitmapSubtitleTrack(track)) {
+    cues =
+      getBitmapSubtitleFormat(track) === "pgs"
+        ? buildPgsTimelineCues(rawCues)
+        : buildDefaultBitmapTimelineCues(rawCues);
+  }
   if (cues.length > MAX_TEXT_SUBTITLE_TIMELINE_CUES) {
     throw bitmapSubtitleError(
       "TIMELINE_TOO_LARGE",
@@ -1235,17 +1518,28 @@ function isTextSubtitleTrack(track) {
   );
 }
 
+function isTimelineSubtitleTrack(track) {
+  return isTextSubtitleTrack(track) || isBitmapSubtitleTrack(track);
+}
+
 function findTextSubtitleTrack(metadata, trackNumber, trackOrdinal) {
-  var normalizedTrackNumber = Math.trunc(Number(trackNumber));
-  if (Number.isFinite(normalizedTrackNumber) && normalizedTrackNumber > 0) {
-    var exactTrack = metadata.tracks.find(function (entry) {
-      return entry.number === normalizedTrackNumber && isTextSubtitleTrack(entry);
-    });
-    if (exactTrack) return exactTrack;
+  if (trackNumber != null && trackNumber !== "") {
+    var normalizedTrackNumber = Math.trunc(Number(trackNumber));
+    if (Number.isFinite(normalizedTrackNumber) && normalizedTrackNumber > 0) {
+      var exactTrack = metadata.tracks.find(function (entry) {
+        return entry.number === normalizedTrackNumber && isTimelineSubtitleTrack(entry);
+      });
+      if (exactTrack) return exactTrack;
+    }
   }
 
   var normalizedTrackOrdinal = Math.trunc(Number(trackOrdinal));
-  if (!Number.isFinite(normalizedTrackOrdinal) || normalizedTrackOrdinal < 0) {
+  if (
+    trackOrdinal == null ||
+    trackOrdinal === "" ||
+    !Number.isFinite(normalizedTrackOrdinal) ||
+    normalizedTrackOrdinal < 0
+  ) {
     return null;
   }
   return metadata.tracks.filter(isTextSubtitleTrack)[normalizedTrackOrdinal] || null;
@@ -2335,6 +2629,17 @@ function cancelRequestContext(requestContext) {
     );
   });
   requestContext.requests.clear();
+  if (requestContext.agents) {
+    Object.keys(requestContext.agents).forEach(function (protocol) {
+      var agent = requestContext.agents[protocol];
+      if (agent && typeof agent.destroy === "function") {
+        try {
+          agent.destroy();
+        } catch (_) {}
+      }
+    });
+    requestContext.agents = null;
+  }
 }
 
 async function prepareBitmapSubtitleSource(options) {
@@ -2381,6 +2686,7 @@ module.exports = {
     parseCues: parseCues,
     readElement: readElement,
     requestRange: requestRange,
+    createRangeRequestContext: createRangeRequestContext,
     cancelRequestContext: cancelRequestContext
   },
   getBitmapSubtitleWindow: getBitmapSubtitleWindow,
@@ -2389,12 +2695,15 @@ module.exports = {
   prepareBitmapSubtitleSource: prepareBitmapSubtitleSource,
   clearBitmapSubtitleCaches: clearBitmapSubtitleCaches,
   _test: {
+    legacyTrustedCa: legacyTrustedCa,
     parseHeader: parseHeader,
     parseCues: parseCues,
     parseCluster: parseCluster,
     getTrackCues: getTrackCues,
     selectTimelineTextTrack: selectTimelineTextTrack,
     buildTextSubtitleTimelinePayload: buildTextSubtitleTimelinePayload,
+    buildDefaultBitmapTimelineCues: buildDefaultBitmapTimelineCues,
+    buildPgsTimelineCues: buildPgsTimelineCues,
     loadCueFrames: loadCueFrames,
     requestRange: requestRange,
     cancelRequestContext: cancelRequestContext,

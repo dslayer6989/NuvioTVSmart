@@ -1,6 +1,7 @@
 import { createStreamRedirectReporter } from "./streamRedirect.js";
 import { applyAdaptiveRequestHeaders } from "./adaptiveRequestHeaders.js";
 import { createClearKeyPlaylistLoader } from "./clearKeyEme.js";
+import { stripAudioAdaptationSets } from "./dashVideoOnlyManifest.js";
 /* eslint-disable no-unused-vars */
 import * as internals from "./playerController.js";
 
@@ -12,6 +13,13 @@ const HLS_NETWORK_RECOVERY_DELAY_MS = 1500;
 // differs between hls.js releases, so count every media error until playback
 // presents its first frame instead of matching one specific detail.
 const HLS_MAX_STARTUP_MEDIA_FAILURES = 3;
+// Android's player gives each socket read 15s (PlayerPlaybackNetworking.kt:64-65).
+// hls.js aborts a fragment after 10s without its first byte and starts over,
+// which on a slow proxy throws away requests that were about to arrive.
+const HLS_FIRST_BYTE_TIMEOUT_MS = 15000;
+// The extractor that resolves a provider URL can take 20s on its own, which is
+// exactly the hls.js default total time for the manifest request.
+const HLS_MANIFEST_MAX_LOAD_MS = 60000;
 
 export function createPlayerControllerMethods13() {
   const {
@@ -42,7 +50,7 @@ export function createPlayerControllerMethods13() {
       return responseSourceType || normalizedSourceType;
     },
     buildHlsConfig(requestHeaders = {}) {
-      const forwardedHeaders = this.normalizePlaybackHeaders(requestHeaders);
+      const forwardedHeaders = this.headersForHls ? this.headersForHls(requestHeaders) : this.normalizePlaybackHeaders(requestHeaders);
       const isWebOs = Platform.isWebOS();
       const isLivePlayback = this.isLivePlaybackItemType();
       const Hls = hlsJsEngine.getConstructor();
@@ -66,6 +74,30 @@ export function createPlayerControllerMethods13() {
             maxLoadTimeMs: 20000,
             timeoutRetry: { maxNumRetry: 2, retryDelayMs: 0, maxRetryDelayMs: 0 },
             errorRetry: { maxNumRetry: 12, retryDelayMs: 1000, maxRetryDelayMs: 5000 }
+          }
+        },
+        manifestLoadPolicy: {
+          default: {
+            maxTimeToFirstByteMs: HLS_MANIFEST_MAX_LOAD_MS,
+            maxLoadTimeMs: HLS_MANIFEST_MAX_LOAD_MS,
+            timeoutRetry: { maxNumRetry: 2, retryDelayMs: 0, maxRetryDelayMs: 0 },
+            errorRetry: { maxNumRetry: 1, retryDelayMs: 1000, maxRetryDelayMs: 8000 }
+          }
+        },
+        fragLoadPolicy: {
+          default: {
+            maxTimeToFirstByteMs: HLS_FIRST_BYTE_TIMEOUT_MS,
+            maxLoadTimeMs: 120000,
+            timeoutRetry: { maxNumRetry: 4, retryDelayMs: 0, maxRetryDelayMs: 0 },
+            errorRetry: { maxNumRetry: 6, retryDelayMs: 1000, maxRetryDelayMs: 8000 }
+          }
+        },
+        keyLoadPolicy: {
+          default: {
+            maxTimeToFirstByteMs: HLS_FIRST_BYTE_TIMEOUT_MS,
+            maxLoadTimeMs: 20000,
+            timeoutRetry: { maxNumRetry: 1, retryDelayMs: 1000, maxRetryDelayMs: 20000, backoff: "linear" },
+            errorRetry: { maxNumRetry: 8, retryDelayMs: 1000, maxRetryDelayMs: 20000, backoff: "linear" }
           }
         },
         xhrSetup: (xhr) => {
@@ -276,6 +308,13 @@ export function createPlayerControllerMethods13() {
         } catch (_) {
           // Ignore unsupported hls.js builds.
         }
+        if (this.clearKeyAudioDisabled) {
+          try {
+            hls.audioTrack = -1;
+          } catch (_) {
+            // Ignore hls.js builds without audio-track selection.
+          }
+        }
         try {
           hls.startLoad();
         } catch (_) {
@@ -357,7 +396,7 @@ export function createPlayerControllerMethods13() {
             }
           }
         });
-        const forwardedHeaders = this.normalizePlaybackHeaders(requestHeaders);
+        const forwardedHeaders = this.headersForHls ? this.headersForHls(requestHeaders) : this.normalizePlaybackHeaders(requestHeaders);
         if (Object.keys(forwardedHeaders).length || String(url).includes("/proxy/")) {
           player.addRequestInterceptor((request) => applyAdaptiveRequestHeaders(request, forwardedHeaders, url));
         }
@@ -370,6 +409,9 @@ export function createPlayerControllerMethods13() {
           player.addResponseInterceptor((response) => {
             if (typeof response?.data === "string" && response.data.includes("<MPD")) {
               response.data = response.data.replace(/<ContentProtection\b[^>]*\/>|<ContentProtection\b[\s\S]*?<\/ContentProtection>/g, "");
+              if (this.clearKeyAudioDisabled) {
+                response.data = stripAudioAdaptationSets(response.data);
+              }
             }
             return Promise.resolve(response);
           });

@@ -1,5 +1,21 @@
 import { MdbListTracking } from "../../data/repository/mdbListTracking.js";
+import { getTvRuntimePerformanceProfile } from "../../platform/tvRuntimePerformance.js";
 import * as internals from "./startupSyncService.js";
+
+const CONSTRAINED_DEFERRED_SYNC_DELAY_MS = 2000;
+
+function shouldDeferSecondaryStartupSurfaces() {
+  try {
+    if (typeof getTvRuntimePerformanceProfile === "function" && getTvRuntimePerformanceProfile()?.isPerformanceConstrained === true) {
+      return true;
+    }
+  } catch (_) {}
+  try {
+    return Boolean(globalThis.document?.body?.classList?.contains("performance-constrained"));
+  } catch (_) {
+    return false;
+  }
+}
 
 function surfaceChangedHomeInputs(result) {
   return !(result && result.ok === true && result.value === false);
@@ -61,10 +77,111 @@ export function createStartupSyncServiceMethods02() {
     currentSyncKey,
     canUsePersistedWarmSync,
     runSurface,
-    notifySyncPullCompleted
+    notifySyncPullCompleted,
+    FOREGROUND_ACTIVITY_PULL_DELAY_MS,
+    FOREGROUND_PANEL_PULL_MIN_INTERVAL_MS
   } = internals;
 
   return {
+    /**
+     * Android: pulls the panel-owned data (addons, profile settings, home catalog settings) when the
+     * app comes back to the foreground, so changes made from the web panel apply without a cold start.
+     * Throttled per profile; the time is recorded only after a successful pull, so a resume without
+     * network retries on the next return.
+     */
+    requestForegroundPanelSync() {
+      if (!this.started || !this.profileScopedSyncEnabled || !AuthManager.isAuthenticated) {
+        return false;
+      }
+      const profileId = ProfileManager.getActiveProfileId();
+      const key = currentSyncKey(profileId);
+      const now = Date.now();
+      if (this.inFlightPromise || this.foregroundPanelPullTimer || this.foregroundPanelPullPromise) {
+        return false;
+      }
+      if (
+        this.lastPanelPullKey === key &&
+        this.lastPanelPullAtMs > 0 &&
+        now >= this.lastPanelPullAtMs &&
+        now - this.lastPanelPullAtMs < FOREGROUND_PANEL_PULL_MIN_INTERVAL_MS
+      ) {
+        return false;
+      }
+      this.foregroundPanelPullTimer = setTimeout(() => {
+        this.foregroundPanelPullTimer = null;
+        // The full startup pull already covers these surfaces.
+        if (!this.started || !AuthManager.isAuthenticated || this.inFlightPromise || !this.isCurrentProfile(profileId, key)) {
+          return;
+        }
+        let promise = null;
+        promise = this.runForegroundPanelPull(profileId, key)
+          .catch((error) => {
+            console.warn("Startup sync foreground panel pull failed", error);
+            return false;
+          })
+          .finally(() => {
+            if (this.foregroundPanelPullPromise === promise) {
+              this.foregroundPanelPullPromise = null;
+            }
+          });
+        this.foregroundPanelPullPromise = promise;
+      }, FOREGROUND_ACTIVITY_PULL_DELAY_MS);
+      return true;
+    },
+    async runForegroundPanelPull(profileId, key = currentSyncKey(profileId)) {
+      const generation = this.runGeneration;
+      let profileSettingsSignatureBefore = null;
+      try {
+        profileSettingsSignatureBefore = ProfileSettingsSyncService.getHomeInputSignature?.(profileId) ?? null;
+      } catch (_) {}
+      const addonUrlsBefore = JSON.stringify(addonRepository.getInstalledAddonUrls());
+      const [addonsResult, profileSettingsResult, homeCatalogsResult] = await Promise.all([
+        runSurface("foreground addons", () => LibrarySyncService.pull()),
+        runSurface("foreground profile settings", () => ProfileSettingsSyncService.pull(profileId)),
+        runSurface("foreground home catalog settings", () => HomeCatalogSettingsSyncService.pull(profileId))
+      ]);
+      if (!this.isCurrentRun(generation) || !this.isCurrentProfile(profileId, key)) {
+        return false;
+      }
+      if (profileSettingsResult.ok && profileSettingsResult.value) {
+        await runSurface("foreground profile settings theme", async () => {
+          await I18n.init();
+          const memberAccess = await MemberAccessRepository.getAccess().catch(() => MemberAccessRepository.getCurrentAccess());
+          ThemeManager.apply({ enforceAccess: true, access: memberAccess });
+          I18n.apply();
+        });
+      }
+      const succeeded = Boolean(
+        addonsResult.ok &&
+        LibrarySyncService.getLastPullStatus?.()?.state === "ok" &&
+        profileSettingsResult.ok &&
+        homeCatalogsResult.ok &&
+        HomeCatalogSettingsSyncService.getLastPullFailed?.() !== true
+      );
+      if (succeeded) {
+        this.lastPanelPullKey = key;
+        this.lastPanelPullAtMs = Date.now();
+      }
+      let profileSettingsSignatureAfter = null;
+      try {
+        profileSettingsSignatureAfter = ProfileSettingsSyncService.getHomeInputSignature?.(profileId) ?? null;
+      } catch (_) {}
+      // Home already refreshes stale catalogs on its own TTL; only a real change asks it to rebuild.
+      const changedHomeInputs =
+        addonUrlsBefore !== JSON.stringify(addonRepository.getInstalledAddonUrls()) ||
+        profileSettingsSignatureBefore !== profileSettingsSignatureAfter ||
+        (homeCatalogsResult.ok && homeCatalogsResult.value === true);
+      if (changedHomeInputs) {
+        notifySyncPullCompleted({
+          profileId: normalizeProfileId(profileId),
+          includeProfileScoped: true,
+          changedHomeInputs: true,
+          source: "foreground-panel",
+          completedAt: Date.now()
+        });
+      }
+      return succeeded;
+    },
     markHomeInputsChanged(changed) {
       if (changed) {
         this.lastPullChangedHomeInputs = true;
@@ -72,6 +189,51 @@ export function createStartupSyncServiceMethods02() {
     },
     getLastPullChangedHomeInputs() {
       return this.lastPullChangedHomeInputs;
+    },
+    scheduleDeferredStartupSurfaces(tasks, { generation = this.runGeneration, profileId, key } = {}) {
+      if (!Array.isArray(tasks) || !tasks.length) {
+        return false;
+      }
+      if (this.deferredSyncTimer) {
+        clearTimeout(this.deferredSyncTimer);
+        this.deferredSyncTimer = null;
+      }
+      this.deferredSyncTimer = setTimeout(() => {
+        this.deferredSyncTimer = null;
+        if (!this.started || !this.isCurrentRun(generation) || !AuthManager.isAuthenticated || !this.isCurrentProfile(profileId, key)) {
+          return;
+        }
+        let promise = null;
+        promise = (async () => {
+          for (const [label, task] of tasks) {
+            if (!this.started || !this.isCurrentRun(generation) || !AuthManager.isAuthenticated || !this.isCurrentProfile(profileId, key)) {
+              return false;
+            }
+            await runSurface(label, task);
+          }
+          if (this.isCurrentRun(generation) && AuthManager.isAuthenticated && this.isCurrentProfile(profileId, key)) {
+            notifySyncPullCompleted({
+              profileId: normalizeProfileId(profileId),
+              includeProfileScoped: Boolean(this.profileScopedSyncEnabled),
+              changedHomeInputs: false,
+              source: "deferred-startup",
+              completedAt: Date.now()
+            });
+          }
+          return true;
+        })()
+          .catch((error) => {
+            console.warn("Deferred startup sync failed", error);
+            return false;
+          })
+          .finally(() => {
+            if (this.deferredSyncPromise === promise) {
+              this.deferredSyncPromise = null;
+            }
+          });
+        this.deferredSyncPromise = promise;
+      }, CONSTRAINED_DEFERRED_SYNC_DELAY_MS);
+      return true;
     },
     async requestSyncNow({
       force = true,
@@ -296,23 +458,43 @@ export function createStartupSyncServiceMethods02() {
         }
       }
 
-      await Promise.all([
-        runSurface("provider credentials", () => ProviderCredentialSyncService.syncFromRemote(activeProfileId)),
-        runSurface("media servers", () => MediaServerSyncService.syncFromRemote(activeProfileId)),
-        runSurface("MDBList refresh", () => MdbListTracking.refresh()),
-        runSurface("Simkl refresh", () =>
-          SimklSyncService.refresh().catch((error) => {
-            console.warn("Simkl automatic refresh failed", error);
-            return false;
-          })
-        )
-      ]);
+      const deferSecondarySurfaces = shouldDeferSecondaryStartupSurfaces();
+      const deferredSurfaces = [];
+      const providerCredentialsTask = ["provider credentials", () => ProviderCredentialSyncService.syncFromRemote(activeProfileId)];
+      if (deferSecondarySurfaces) {
+        deferredSurfaces.push(providerCredentialsTask);
+        await Promise.all([
+          runSurface("media servers", () => MediaServerSyncService.syncFromRemote(activeProfileId)),
+          runSurface("MDBList refresh", () => MdbListTracking.refresh()),
+          runSurface("Simkl refresh", () =>
+            SimklSyncService.refresh().catch((error) => {
+              console.warn("Simkl automatic refresh failed", error);
+              return false;
+            })
+          )
+        ]);
+      } else {
+        await Promise.all([
+          runSurface(...providerCredentialsTask),
+          runSurface("media servers", () => MediaServerSyncService.syncFromRemote(activeProfileId)),
+          runSurface("MDBList refresh", () => MdbListTracking.refresh()),
+          runSurface("Simkl refresh", () =>
+            SimklSyncService.refresh().catch((error) => {
+              console.warn("Simkl automatic refresh failed", error);
+              return false;
+            })
+          )
+        ]);
+      }
 
       if (!this.isCurrentProfile(profileId, key)) {
         return false;
       }
 
       if (!includeProfileScoped) {
+        if (deferredSurfaces.length) {
+          this.scheduleDeferredStartupSurfaces(deferredSurfaces, { generation, profileId, key });
+        }
         return this.isCurrentRun(generation) && !isSyncBackoffActive();
       }
       if (!this.isCurrentRun(generation) || isSyncBackoffActive()) {
@@ -320,12 +502,18 @@ export function createStartupSyncServiceMethods02() {
       }
 
       const addonUrlsBefore = JSON.stringify(addonRepository.getInstalledAddonUrls());
-      const homeSurfaceResults = await Promise.all([
+      const savedLibraryTask = ["saved library", () => SavedLibrarySyncService.pull(activeProfileId)];
+      const homeSurfaceRequests = [
         runSurface("collections", () => CollectionSyncService.pull(activeProfileId)),
         runSurface("home catalog settings", () => HomeCatalogSettingsSyncService.pull(activeProfileId)),
-        runSurface("addons", () => LibrarySyncService.pull()),
-        runSurface("saved library", () => SavedLibrarySyncService.pull(activeProfileId))
-      ]);
+        runSurface("addons", () => LibrarySyncService.pull())
+      ];
+      if (deferSecondarySurfaces) {
+        deferredSurfaces.push(savedLibraryTask);
+      } else {
+        homeSurfaceRequests.push(runSurface(...savedLibraryTask));
+      }
+      const homeSurfaceResults = await Promise.all(homeSurfaceRequests);
 
       // Only these two surfaces provide Home catalog rows. The profile settings
       // surface is checked separately against the exact settings the current Home
@@ -356,11 +544,24 @@ export function createStartupSyncServiceMethods02() {
         await WatchProgressSyncService.pull(activeProfileId);
         return WatchProgressSyncService.getLastPullChangedHomeInputs?.() === false ? false : true;
       });
+      // Progress saved locally while the TV was switching off is newer than the
+      // server: send it now instead of waiting for the next periodic pass.
+      if (WatchProgressSyncService.getLastPullHadUnsynced?.() && !isSyncBackoffActive()) {
+        await runSurface("watch progress push", () => WatchProgressSyncService.push(activeProfileId));
+      }
       this.markHomeInputsChanged(surfaceChangedHomeInputs(watchProgressResult));
       if (this.isCurrentRun(generation) && !isSyncBackoffActive()) {
-        // Android pulls plugins after addons and watch progress: every repository
-        // download would otherwise delay the Home ready state.
-        await runSurface("plugins", () => PluginSyncService.pull(activeProfileId));
+        const pluginTask = ["plugins", () => PluginSyncService.pull(activeProfileId)];
+        if (deferSecondarySurfaces) {
+          deferredSurfaces.push(pluginTask);
+        } else {
+          // Android pulls plugins after addons and watch progress: every repository
+          // download would otherwise delay the Home ready state.
+          await runSurface(...pluginTask);
+        }
+      }
+      if (deferSecondarySurfaces && deferredSurfaces.length && this.isCurrentRun(generation) && !isSyncBackoffActive()) {
+        this.scheduleDeferredStartupSurfaces(deferredSurfaces, { generation, profileId, key });
       }
       return this.isCurrentRun(generation) && !isSyncBackoffActive();
     },

@@ -179,3 +179,39 @@ test("addon metas never hand the TV a TMDB logo original (#1362)", async () => {
   assert.equal(catalogRepository.mapMeta({}).logo, null);
   assert.equal(metaRepository.mapMeta({}), null);
 });
+
+test("a catalog keeps its landscape artwork apart from the hero background (#1999)", () => {
+  const meta = catalogRepository.mapMeta({ background: "hero.jpg", landscapePoster: "wide.jpg" });
+  assert.equal(meta.background, "hero.jpg");
+  assert.equal(meta.landscapePoster, "wide.jpg");
+  assert.equal(catalogRepository.mapMeta({}).landscapePoster, null);
+});
+
+test("catalog items keep their posterShape for landscape cards", () => {
+  assert.equal(catalogRepository.mapMeta({ posterShape: "landscape" }).posterShape, "landscape");
+  assert.equal(catalogRepository.mapMeta({ posterShape: "SQUARE" }).posterShape, "square");
+  assert.equal(catalogRepository.mapMeta({ posterShape: "nope" }).posterShape, "poster");
+  assert.equal(catalogRepository.mapMeta({}).posterShape, "poster");
+});
+
+test("catalog meta keeps imdbId for MDBList hero ratings (#5075)", () => {
+  assert.equal(
+    catalogRepository.mapMeta({ id: "kitsu:1", imdb_id: "tt1234567" }).imdbId,
+    "tt1234567"
+  );
+  assert.equal(catalogRepository.mapMeta({ imdbId: "tt7654321" }).imdbId, "tt7654321");
+  assert.equal(catalogRepository.mapMeta({}).imdbId, null);
+});
+
+test("catalog meta keeps the addon raw poster for fallback (#2212)", () => {
+  const withRaw = catalogRepository.mapMeta({
+    id: "tt1",
+    name: "One",
+    poster: "https://poster.example/generated/tt1.jpg",
+    _rawPosterUrl: "https://image.tmdb.org/t/p/original/raw.jpg",
+    background: "https://image.tmdb.org/t/p/original/bg.jpg"
+  });
+  assert.equal(withRaw.poster, "https://poster.example/generated/tt1.jpg");
+  assert.equal(withRaw.rawPosterUrl, "https://image.tmdb.org/t/p/original/raw.jpg");
+  assert.equal(catalogRepository.mapMeta({ id: "tt2", name: "Two" }).rawPosterUrl, null);
+});

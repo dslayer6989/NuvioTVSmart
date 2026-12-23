@@ -29,7 +29,8 @@ import {
   aspectModeIndex,
   normalizeAspectMode,
   parseAspectRatio,
-  resolveAspectRender
+  resolveAspectRender,
+  resolvePlatformAspectModeIds
 } from "../../../core/player/playerAspect.js";
 
 import { buildClockFormatOptions, resolveSystemHour12 } from "../../../core/player/clockFormat.js";
@@ -97,6 +98,8 @@ import { Router } from "../../navigation/routerState.js";
 import { renderLoadingIndicator } from "../../components/loadingIndicator.js";
 
 import { DirectDebridResolver } from "../../../core/debrid/directDebridResolver.js";
+
+import { UsenetResolver } from "../../../core/usenet/usenetResolver.js";
 
 import { DebridStreamPresentation } from "../../../core/debrid/directDebridStreamPresentation.js";
 
@@ -365,6 +368,7 @@ export {
   normalizeAspectMode,
   parseAspectRatio,
   resolveAspectRender,
+  resolvePlatformAspectModeIds,
   buildClockFormatOptions,
   resolveSystemHour12,
   calculateRemainingPlaybackMilliseconds,
@@ -403,6 +407,7 @@ export {
   Router,
   renderLoadingIndicator,
   DirectDebridResolver,
+  UsenetResolver,
   DebridStreamPresentation,
   TrackingScrobbleService,
   recordDistinctPluginPlay,

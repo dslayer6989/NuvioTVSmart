@@ -436,11 +436,17 @@ self.onmessage = async (event) => {
 // but it is decoding natively while this has to re-encode in JavaScript. An LG
 // k8lp reports four cores, and filling all four starved the renderer that has
 // to paint the rows badly enough to stall it for seconds, so leave one free.
-export function artworkWorkerCount(cores, deviceMemory) {
+export function artworkWorkerCount(cores, deviceMemory, profile = null) {
   // A full-size decode is held per job while the source is re-encoded, so the
   // native client gives a 1 GB set two network threads instead of four. One
   // worker keeps two jobs in flight, which is that ceiling.
-  if (isLowMemoryDevice(deviceMemory)) {
+  //
+  // The same ceiling applies once the TV is on the constrained profile
+  // (including a modern set demoted for losing frames): its UI thread is
+  // already unable to keep up, and re-encoding posters in parallel workers
+  // competes for the same cores. Artwork stays bounded there, just on one
+  // worker instead of the full pool.
+  if (isLowMemoryDevice(deviceMemory) || profile?.isPerformanceConstrained) {
     return 1;
   }
   const value = Number(cores) || 4;
@@ -448,7 +454,11 @@ export function artworkWorkerCount(cores, deviceMemory) {
 }
 
 function workerCount() {
-  return artworkWorkerCount(globalThis.navigator?.hardwareConcurrency, getDeviceMemoryGb());
+  return artworkWorkerCount(
+    globalThis.navigator?.hardwareConcurrency,
+    getDeviceMemoryGb(),
+    getTvRuntimePerformanceProfile()
+  );
 }
 
 // Each entry holds a re-encoded JPEG of roughly 10-25KB, so even the larger
@@ -476,15 +486,44 @@ function isSupported() {
   return supported;
 }
 
+const homeArtworkObjectFitCache = new WeakMap();
+
 /**
- * The object-fit the stylesheet actually resolved for this element. Home poster
- * rules differ by card type - collection cards stretch, catalog cards crop - so
- * reading the computed value is the only way to redraw what the browser would
- * have drawn. An unreadable value rescales nothing.
+ * The object-fit the stylesheet resolved for this element. The two home card
+ * rules (catalog posters crop, collection posters stretch, Continue Watching
+ * backdrops crop) are known from the markup, so D-pad hydration can resolve
+ * them without forcing getComputedStyle() for every newly revealed card. Other
+ * elements fall back to the computed value, cached per node because CSS does
+ * not change for a mounted card between hydration sweeps. An unreadable value
+ * rescales nothing.
  */
 export function getHomeArtworkObjectFit(image) {
+  if (!image || typeof image !== "object") {
+    return "";
+  }
+  const classList = image.classList;
+  if (classList?.contains?.("home-continue-bg")) {
+    return "cover";
+  }
+  if (classList?.contains?.("content-poster")) {
+    const card = image.closest?.(".home-poster-card") || null;
+    if (card?.classList?.contains?.("home-collection-card")) {
+      return "fill";
+    }
+    if (card) {
+      return "cover";
+    }
+  }
+  const cached = homeArtworkObjectFitCache.get(image);
+  if (cached !== undefined) {
+    return cached;
+  }
   try {
-    return String(globalThis.getComputedStyle(image)?.objectFit || "").trim();
+    const fit = String(globalThis.getComputedStyle?.(image)?.objectFit || "").trim();
+    if (fit) {
+      homeArtworkObjectFitCache.set(image, fit);
+    }
+    return fit;
   } catch (_) {
     return "";
   }
@@ -499,7 +538,10 @@ export function shouldRescaleHomeArtwork() {
 
 // A worker that hangs would hold its slot forever and every later poster
 // would stay blank, which is worse than the oversized decode this replaces.
+// Poster downloads abort earlier, matching the native image client's call
+// timeout so a stalled host cannot block the workers for every visible row.
 const JOB_TIMEOUT_MS = 15000;
+const POSTER_FETCH_TIMEOUT_MS = 8000;
 const WORKER_JOB_SLOTS = 2;
 
 function createPool() {
@@ -630,6 +672,8 @@ function pump(state) {
       if (job.timeoutMs > 0) {
         message.timeoutMs = job.timeoutMs;
       }
+    } else {
+      message.timeoutMs = POSTER_FETCH_TIMEOUT_MS;
     }
     worker.postMessage(message);
   }
@@ -948,6 +992,17 @@ export function rescaleHomeLogoBlob(url, { width, height, timeoutMs = 1500 } = {
 /** Whether `url` already failed a Home worker check for URL-wide reasons. */
 export function isKnownUnrescalableHomeArtwork(url) {
   return Boolean(url && pool && !pool.disposed && pool.failedUrls?.has(String(url)));
+}
+
+/**
+ * Read-only counters for the Console debug screen. Does not create the pool:
+ * a TV that never rescaled artwork reports zero without spawning a worker.
+ */
+export function getHomeArtworkJobStats() {
+  return {
+    queued: Number(pool?.queue?.length || 0),
+    active: Number(pool?.jobs?.size || 0)
+  };
 }
 
 /** Same contract as rescaleHomeArtwork, with its own pool for non-Home screens. */

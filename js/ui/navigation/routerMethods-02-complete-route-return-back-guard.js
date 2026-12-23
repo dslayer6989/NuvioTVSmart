@@ -1,5 +1,12 @@
 /* eslint-disable no-unused-vars */
 import * as internals from "./router.js";
+import { startSidebarExitTransition } from "./sidebarExitTransition.js";
+
+function notifyRouteChanged() {
+  if (typeof globalThis.dispatchEvent === "function" && typeof Event === "function") {
+    globalThis.dispatchEvent(new Event("nuvio-route-changed"));
+  }
+}
 
 export function createRouterMethods02() {
   const {
@@ -22,6 +29,39 @@ export function createRouterMethods02() {
   } = internals;
 
   return {
+    async resolveRouteScreen(routeName) {
+      const route = this.routes ? this.routes[routeName] : null;
+      if (!route) {
+        return null;
+      }
+      if (!route.__nuvioChunkedRoute) {
+        return route;
+      }
+      if (!route.__nuvioLoadPromise) {
+        let loadPromise;
+        try {
+          loadPromise = Promise.resolve(route.load());
+        } catch (error) {
+          loadPromise = Promise.reject(error);
+        }
+        route.__nuvioLoadPromise = loadPromise
+          .then((screen) => {
+            if (!screen || typeof screen.mount !== "function") {
+              throw new Error(`Route chunk did not provide a screen for "${routeName}"`);
+            }
+            if (this.routes[routeName] === route) {
+              this.routes[routeName] = screen;
+            }
+            return screen;
+          })
+          .catch((error) => {
+            route.__nuvioLoadPromise = null;
+            console.warn(`Failed to load route screen "${routeName}"`, error);
+            return null;
+          });
+      }
+      return route.__nuvioLoadPromise;
+    },
     completeRouteReturnBackGuard(navigationId) {
       if (navigationId !== this.routeReturnBackGuardNavigationId || !this.routeReturnBackGuardActive) {
         return;
@@ -140,13 +180,30 @@ export function createRouterMethods02() {
       const fromHistory = Boolean(options?.fromHistory);
       const skipStackPush = Boolean(options?.skipStackPush);
       const replaceHistory = Boolean(options?.replaceHistory);
+      // Android popUpTo(previous, inclusive): the current route is replaced in
+      // history instead of staying underneath, so Back reaches the destination
+      // below it.
+      const dropCurrentRoute = Boolean(options?.dropCurrentRoute);
       const targetParams = params || {};
 
-      const Screen = this.routes[routeName];
+      const routeEntry = this.routes[routeName];
 
-      if (!Screen) {
+      if (!routeEntry) {
         console.error("Route not found:", routeName);
         return;
+      }
+
+      const navigationSequence = Number(this._navigationSequence || 0) + 1;
+      this._navigationSequence = navigationSequence;
+      let Screen = routeEntry;
+      if (routeEntry.__nuvioChunkedRoute) {
+        Screen = await this.resolveRouteScreen(routeName);
+        if (!Screen) {
+          return;
+        }
+        if (this._navigationSequence !== navigationSequence) {
+          return;
+        }
       }
 
       const routeReturnBackGuardNavigationId = this.beginRouteReturnBackGuard(options?.isBackNavigation);
@@ -158,7 +215,10 @@ export function createRouterMethods02() {
 
       // Cleanup current
       const previousRoute = this.current;
-      const shouldSkipPush = skipStackPush || NON_BACKSTACK_ROUTES.has(previousRoute);
+      if (this.current && this.current !== routeName) {
+        startSidebarExitTransition(this.routes[this.current]?.container, this.current, routeName);
+      }
+      const shouldSkipPush = skipStackPush || dropCurrentRoute || NON_BACKSTACK_ROUTES.has(previousRoute);
       try {
         if (this.current && this.current !== routeName) {
           this.captureCurrentRouteState();
@@ -181,6 +241,7 @@ export function createRouterMethods02() {
 
         this.current = routeName;
         this.currentParams = targetParams;
+        notifyRouteChanged();
         const navigationContext = this.resolveNavigationContext(routeName, this.currentParams, {
           ...options,
           previousRoute
@@ -212,14 +273,16 @@ export function createRouterMethods02() {
           // Test fixtures build `internals` by hand and may omit the timing hook.
           markBootTiming?.(`first-route:${routeName}`);
         }
-        bootGuard.ready();
+        bootGuard.ready(routeName === "home" && Screen.isInitialHomeLoading);
       }
 
       if (window?.history && typeof window.history.pushState === "function") {
         const state = {
           route: this.current,
           params: this.currentParams,
-          previousRoute: previousRoute || null
+          // A dropped route is not in history anymore, so the entry left below
+          // this one is the new stack top.
+          previousRoute: (dropCurrentRoute ? getStackEntryRoute(this.stack[this.stack.length - 1]) : previousRoute) || null
         };
         if (!this.historyInitialized) {
           window.history.replaceState(state, "");

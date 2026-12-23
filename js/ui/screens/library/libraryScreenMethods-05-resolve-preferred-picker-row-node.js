@@ -11,7 +11,11 @@ export function createLibraryScreenMethods05() {
         return null;
       }
       const remembered = this.lastMainFocus && this.lastMainFocus.closest?.(".library-picker-row") ? this.resolveLastMainFocus() : null;
-      return remembered || findNearestNodeByCenterX(referenceNode, anchors) || anchors[0] || null;
+      // Coming from the grid or actions row, Up lands on the closest picker row
+      // above (the last row), like Android spatial focus.
+      const rows = groupNodesByRow(anchors);
+      const targetRow = rows[rows.length - 1]?.nodes?.length ? rows[rows.length - 1].nodes : anchors;
+      return remembered || findNearestNodeByCenterX(referenceNode, targetRow) || targetRow[0] || null;
     },
     resolveRelativePickerRowNode(current, direction) {
       if (!current || !current.matches?.(".library-picker-anchor.focusable") || !current.closest?.(".library-picker-row")) {
@@ -38,7 +42,10 @@ export function createLibraryScreenMethods05() {
         return null;
       }
       const remembered = this.lastMainFocus && this.lastMainFocus.closest?.(".library-grid") ? this.resolveLastMainFocus() : null;
-      return remembered || findNearestNodeByCenterX(referenceNode, cards) || cards[0] || null;
+      // Down from the actions row enters the first grid row, not a lower one.
+      const rows = groupNodesByRow(cards);
+      const targetRow = rows[0]?.nodes?.length ? rows[0].nodes : cards;
+      return remembered || findNearestNodeByCenterX(referenceNode, targetRow) || targetRow[0] || null;
     },
     buildGridRows() {
       const cards = Array.from(this.container?.querySelectorAll(".library-grid-card.focusable") || []);
@@ -170,7 +177,9 @@ export function createLibraryScreenMethods05() {
       if (!delta) {
         return false;
       }
-      const anchors = Array.from(this.container?.querySelectorAll(".library-picker-row .library-picker-anchor.focusable") || []);
+      // Android keeps Left/Right inside the picker's own Row: the second
+      // filter line is a sibling Row, so its chips are never candidates.
+      const anchors = Array.from(current.closest(".library-picker-row")?.querySelectorAll(".library-picker-anchor.focusable") || []);
       if (!anchors.length) {
         return false;
       }
@@ -188,6 +197,29 @@ export function createLibraryScreenMethods05() {
       this.setFocusedNode(target);
       return true;
     },
+    handleViewModeRowNavigation(event, current) {
+      const row = current?.closest?.(".library-view-mode-row");
+      if (!row) {
+        return false;
+      }
+      const code = Number(event?.keyCode || 0);
+      const delta = code === 37 ? -1 : code === 39 ? 1 : 0;
+      if (!delta) {
+        return false;
+      }
+      // Android's tab and server-library Rows never hand Left/Right to the
+      // poster grid below, so the row edge is the end of the horizontal move.
+      const buttons = Array.from(row.querySelectorAll(".library-view-mode-button.focusable")).filter((node) => !node.disabled);
+      if (!buttons.length) {
+        return false;
+      }
+      const next = buttons[Math.max(0, buttons.indexOf(current)) + delta];
+      event?.preventDefault?.();
+      if (next) {
+        this.setFocusedNode(next);
+      }
+      return true;
+    },
     handleFilterRowVerticalNavigation(event, current) {
       if (!current || !current.matches?.(".library-picker-anchor.focusable") || !current.closest?.(".library-picker-row")) {
         return false;
@@ -198,12 +230,25 @@ export function createLibraryScreenMethods05() {
         return false;
       }
       const target = this.resolveRelativePickerRowNode(current, direction);
-      if (!target || target === current) {
-        return false;
+      if (target && target !== current) {
+        event?.preventDefault?.();
+        this.setFocusedNode(target);
+        return true;
       }
-      event?.preventDefault?.();
-      this.setFocusedNode(target);
-      return true;
+      if (direction === "up") {
+        // Android's first picker row maps Up to the selected view-mode tab.
+        const selectedTab =
+          this.container?.querySelector(".library-view-mode-button.selected.focusable") ||
+          this.container?.querySelector(".library-view-mode-button.focusable") ||
+          null;
+        if (!selectedTab || selectedTab === current) {
+          return false;
+        }
+        event?.preventDefault?.();
+        this.setFocusedNode(selectedTab);
+        return true;
+      }
+      return false;
     },
     handleGridNavigation(event, current) {
       if (!current || !current.matches?.(".library-grid-card.focusable") || !current.closest?.(".library-grid")) {

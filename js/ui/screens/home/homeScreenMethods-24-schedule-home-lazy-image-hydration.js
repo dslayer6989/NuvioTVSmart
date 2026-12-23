@@ -8,7 +8,19 @@ import {
 } from "../../images/tvPosterRescaler.js";
 import { getTvArtworkPixelRatio } from "../../../platform/tvRuntimePerformance.js";
 import { getArtworkEvictIdleMs, getArtworkEvictMarginPx, getDeviceMemoryGb } from "../../../platform/tvPerformancePolicy.js";
-import { TraktSettingsStore } from "../../../data/local/traktSettingsStore.js";
+import { TraktSettingsStore, SimklRewatchMode } from "../../../data/local/traktSettingsStore.js";
+import { SimklAuthService } from "../../../data/repository/simklAuthService.js";
+import { SimklSyncService } from "../../../data/repository/simklSyncService.js";
+import { applyRewatchRunPositions } from "./continueWatchingRewatchRuns.js";
+import { isLiveContinueWatchingItem } from "./liveContinueWatching.js";
+
+function getUiLayoutScale() {
+  return Number(globalThis.__NUVIO_WEBOS_UI_PLANE__?.scale) || 1;
+}
+
+function scaleUiPx(value) {
+  return Number(value) * getUiLayoutScale();
+}
 
 export function createHomeScreenMethods24() {
   const HOME_BOUNDED_HYDRATION_PACE_QUIET_MS = 230;
@@ -67,10 +79,15 @@ export function createHomeScreenMethods24() {
       } = {}
     ) {
       // Opening the sidebar must not start artwork work behind the open menu.
-      // Android keeps the drawer outside the Home lazy rows; a sidebar anchor
-      // has no row, so this pass used to walk the whole image index and hydrate
-      // the visible rows while the viewer was navigating the menu.
+      // Keep the pending index/full-scan request so rows mounted meanwhile are
+      // hydrated as soon as focus returns to the Home content.
       if (typeof this.isSidebarFocusActive === "function" && this.isSidebarFocusActive()) {
+        if (!(anchorNode instanceof HTMLElement) || viewportChanged) {
+          this.homeLazyImageHydrationNeedsFullScan = true;
+        }
+        if (refreshIndex) {
+          this.homeLazyImageHydrationNeedsIndexRefresh = true;
+        }
         return;
       }
       const anchorRow = anchorNode instanceof HTMLElement ? anchorNode.closest(HOME_LAZY_IMAGE_ROW_SELECTOR) : null;
@@ -106,6 +123,11 @@ export function createHomeScreenMethods24() {
       if (anchorNode instanceof HTMLElement) {
         this.pendingHomeLazyImageAnchor = anchorNode;
       } else {
+        this.homeLazyImageHydrationNeedsFullScan = true;
+      }
+      // A viewport scroll reveals rows other than the anchored/focused one;
+      // the next pass must scan every unparked row, not only the focused track.
+      if (viewportChanged) {
         this.homeLazyImageHydrationNeedsFullScan = true;
       }
       this.pendingHomeLazyImageFocusedRowOnly = legacyFocusedRowPass;
@@ -261,11 +283,16 @@ export function createHomeScreenMethods24() {
         return;
       }
       // A frame may already be queued when the sidebar takes focus. Drop it
-      // here as well, so the menu does not inherit the Home hydration burst.
+      // here as well, so the menu does not inherit the Home hydration burst,
+      // and keep the pass pending for when the sidebar closes.
       if (typeof this.isSidebarFocusActive === "function" && this.isSidebarFocusActive()) {
         if (this.homeLazyImageQuietPrefetchTimer) {
           clearTimeout(this.homeLazyImageQuietPrefetchTimer);
           this.homeLazyImageQuietPrefetchTimer = null;
+        }
+        this.homeLazyImageHydrationNeedsFullScan = true;
+        if (refreshIndex) {
+          this.homeLazyImageHydrationNeedsIndexRefresh = true;
         }
         return;
       }
@@ -370,10 +397,23 @@ export function createHomeScreenMethods24() {
       // on TV, prefetch 2+ horizontal focused-row cards and next-row edges into
       // workers (offscreen completions wait in RAM until rest) and defer full
       // neighbor rows until input rests for 1450ms.
-      const verticalMargin = isActiveDpadStepping ? 180 : useBoundedTvHydration ? 540 : constrained ? 720 : 1200;
-      const horizontalMargin = isActiveDpadStepping ? 260 : useBoundedTvHydration ? 480 : constrained ? 640 : 1000;
+      const layoutScale = getUiLayoutScale();
+      const verticalMargin = Math.round(
+        (isActiveDpadStepping ? 180 : useBoundedTvHydration ? 540 : constrained ? 720 : 1200) * layoutScale
+      );
+      const horizontalMargin = Math.round(
+        (isActiveDpadStepping ? 260 : useBoundedTvHydration ? 480 : constrained ? 640 : 1000) * layoutScale
+      );
       const focusedRow = Boolean(anchorRow && anchorRow === anchorNode?.closest?.(HOME_LAZY_IMAGE_ROW_SELECTOR));
-      const focusedRowMargin = focusedRow ? Math.max(540, Math.round(Number(anchorNode?.offsetWidth || 248) * 2.2)) : horizontalMargin;
+      // While D-pad input is still arriving on a constrained TV, keep the
+      // focused-row prefetch to the same small neighborhood as other rows
+      // instead of reading the anchor width and queueing artwork for cards the
+      // viewer is scrolling past. The settled pass below restores the wider
+      // prefetch once input rests.
+      const focusedRowMargin =
+        focusedRow && !(constrained && isActiveDpadStepping)
+          ? Math.max(Math.round(540 * layoutScale), Math.round(Number(anchorNode?.offsetWidth || 248) * 2.2))
+          : horizontalMargin;
       const pendingLoads = [];
       candidateRows.forEach(({ row, isFocusedRow, images }) => {
         // Android's LazyRow loads the visible cards plus a small prefetch
@@ -449,7 +489,7 @@ export function createHomeScreenMethods24() {
         }
       });
       // Complete geometry reads before changing image layout/loading state.
-      if (this.isLegacyTvRuntime()) {
+      if (this.isLegacyTvRuntime() || this.isPerformanceConstrained()) {
         this.commitHomeLazyImageSources(pendingLoads, anchorNode, anchorRow);
       } else {
         pendingLoads.forEach(({ image, src, row, priority, rect, fit }) => {
@@ -549,16 +589,48 @@ export function createHomeScreenMethods24() {
         rect.left < (Number(globalThis.innerWidth) || 0);
       const isStale = () =>
         !image.isConnected || imageRequests.get(image) !== request || image.dataset.originalSrc !== src || Boolean(image.dataset.src);
-      rescaleHomeArtwork(src, { width, height, fit, priority: onScreen ? 0 : priority, isStale }).then((objectUrl) => {
-        // The worker runs for a few hundred milliseconds, which is long enough
-        // for the card to be released or queued again. Either way this result
-        // is stale and holding on to it would leak the url.
-        if (isStale()) {
-          releaseHomeArtwork(objectUrl);
-          return;
-        }
-        image.src = objectUrl || src;
-      });
+      rescaleHomeArtwork(src, { width, height, fit, priority: onScreen ? 0 : priority, isStale })
+        .then((objectUrl) => {
+          // The worker runs for a few hundred milliseconds, which is long enough
+          // for the card to be released or queued again. Either way this result
+          // is stale and holding on to it would leak the url.
+          if (isStale()) {
+            releaseHomeArtwork(objectUrl);
+            return;
+          }
+          if (objectUrl && objectUrl !== src) {
+            const hasInlineErrorFallback = typeof image.onerror === "function" || Boolean(image.hasAttribute?.("onerror"));
+            if (hasInlineErrorFallback && image.dataset) {
+              // Put the original artwork ahead of the alternate artwork queue
+              // so a blob that fails to decode retries the direct URL first.
+              const encodedSource = encodeURIComponent(src);
+              const fallbackQueue = String(image.dataset.fallbackSrcs || "").trim();
+              if (fallbackQueue.split("|")[0] !== encodedSource) {
+                image.dataset.fallbackSrcs = fallbackQueue ? `${encodedSource}|${fallbackQueue}` : encodedSource;
+              }
+            }
+            if (typeof image.addEventListener === "function") {
+              const onRescaledLoad = () => {
+                image.removeEventListener?.("error", onRescaledError);
+              };
+              const onRescaledError = () => {
+                image.removeEventListener?.("load", onRescaledLoad);
+                if (image.getAttribute?.("src") === objectUrl && !hasInlineErrorFallback) {
+                  image.src = src;
+                }
+                releaseHomeArtwork(objectUrl);
+              };
+              image.addEventListener("error", onRescaledError, { once: true });
+              image.addEventListener("load", onRescaledLoad, { once: true });
+            }
+          }
+          image.src = objectUrl || src;
+        })
+        .catch(() => {
+          if (!isStale()) {
+            image.src = src;
+          }
+        });
     },
     scheduleHomeLazyImageEviction(anchorNode = null) {
       const idleMs = getArtworkEvictIdleMs(getTvRuntimePerformanceProfile(), getDeviceMemoryGb());
@@ -659,6 +731,7 @@ export function createHomeScreenMethods24() {
       } else {
         entriesToCheck = this.homeLazyImageHydrationIndex;
       }
+      const distantEntries = [];
       entriesToCheck.forEach((entry) => {
         const row = entry?.row;
         if (!(row instanceof HTMLElement) || !row.isConnected || row === anchorRow) {
@@ -671,9 +744,15 @@ export function createHomeScreenMethods24() {
             : rowRect.top > viewportRect.bottom
               ? rowRect.top - viewportRect.bottom
               : 0;
-        if (gap <= margin) {
-          return;
+        if (gap > margin) {
+          distantEntries.push(entry);
         }
+      });
+      // Read every row rect before releasing any artwork. Releasing mutates
+      // image attributes, so interleaving it with getBoundingClientRect()
+      // forces a layout read/write/read cycle on each row.
+      distantEntries.forEach((entry) => {
+        const row = entry.row;
         let hasRemainingHydrated = false;
         (entry.images || []).forEach((image) => {
           if (this.releaseHomeLazyImage(image)) {
@@ -771,7 +850,7 @@ export function createHomeScreenMethods24() {
         this.homeLazyImageCommitRaf = 0;
         let assigned = 0;
         while (pending.length && assigned < HOME_LEGACY_LAZY_HYDRATION_MAX_PER_FRAME) {
-          const { image, src, row, priority } = pending.shift();
+          const { image, src, row, priority, rect, fit } = pending.shift();
           if (!(image instanceof HTMLImageElement) || !image.isConnected) {
             continue;
           }
@@ -779,7 +858,7 @@ export function createHomeScreenMethods24() {
           if (!currentSrc) {
             continue;
           }
-          this.assignHomeLazyImageSource(image, currentSrc || src, priority, { row });
+          this.assignHomeLazyImageSource(image, currentSrc || src, priority, { row, rect, fit });
           assigned += 1;
         }
         if (pending.length) {
@@ -804,14 +883,14 @@ export function createHomeScreenMethods24() {
       const hero = showHeroSection ? this.container?.querySelector(".home-hero") : null;
       const heroHeight = hero ? hero.offsetHeight : 0;
       const update = () => {
-        const threshold = main.scrollTop + 72;
+        const threshold = main.scrollTop + scaleUiPx(72);
         let activeTitle = "";
         sections.forEach((section) => {
           if (section.offsetTop <= threshold) {
             activeTitle = String(section.dataset.sectionTitle || "");
           }
         });
-        const shouldShow = activeTitle && (!showHeroSection || main.scrollTop > Math.max(0, heroHeight - 48));
+        const shouldShow = activeTitle && (!showHeroSection || main.scrollTop > Math.max(0, heroHeight - scaleUiPx(48)));
         sticky.textContent = activeTitle;
         sticky.classList.toggle("is-visible", Boolean(shouldShow));
       };
@@ -857,7 +936,7 @@ export function createHomeScreenMethods24() {
           return;
         }
         const contentId = String(entry?.contentId || "").trim();
-        if (!contentId || inProgressSeriesIds.has(contentId)) {
+        if (!contentId || inProgressSeriesIds.has(contentId) || isLiveContinueWatchingItem(entry)) {
           return;
         }
         if (!isSeriesTypeForContinueWatching(entry?.contentType)) {
@@ -885,9 +964,19 @@ export function createHomeScreenMethods24() {
           .forEach(addSeed);
       }
 
-      return Array.from(latestCompletedByContent.values()).sort(
+      const seeds = Array.from(latestCompletedByContent.values()).sort(
         (left, right) => Number(right.updatedAt || 0) - Number(left.updatedAt || 0)
       );
+      let rewatchRuns = [];
+      try {
+        const mode = TraktSettingsStore.get()?.simklRewatchMode || SimklRewatchMode.OFF;
+        if (mode !== SimklRewatchMode.OFF && SimklAuthService.isAuthenticated()) {
+          rewatchRuns = SimklSyncService.getRewatchRuns?.() || [];
+        }
+      } catch (_) {
+        rewatchRuns = [];
+      }
+      return applyRewatchRunPositions(seeds, rewatchRuns, { cutoffMs });
     },
     buildWatchedEpisodeIndex(watchedItems = []) {
       const byContent = new Map();

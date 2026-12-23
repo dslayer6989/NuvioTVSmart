@@ -1,8 +1,12 @@
 import { LiveDurationGrowth, isLivePlayback, nextLiveDurationGrowth } from "./livePlaybackUi.js";
 import { focusWithoutScroll } from "../../navigation/focusWithoutScroll.js";
-import { CONTROLS_HIDE_TRANSITION_MS, syncHtmlSubtitleClearance } from "./subtitleOverlayClearance.js";
+import { CONTROLS_HIDE_TRANSITION_MS, OVERLAY_LAYOUT_SETTLE_MS, syncHtmlSubtitleClearance } from "./subtitleOverlayClearance.js";
 /* eslint-disable no-unused-vars */
 import * as internals from "./playerScreenContext.js";
+
+function postPlayUiScale() {
+  return Number(globalThis.__NUVIO_WEBOS_UI_PLANE__?.scale) || 1;
+}
 
 export function createPlayerScreenMethods29() {
   const { PlayerController, Environment, STARTUP_PLAYBACK_ADVANCE_EPSILON_SECONDS, BUFFERING_SPINNER_STALL_MS, interpolatePostPlayRect } =
@@ -79,18 +83,45 @@ export function createPlayerScreenMethods29() {
       // Only Tizen uses the AVPlay surface; retain its visibility lifecycle.
       const avPlayObject = Environment.isTizen() ? document.getElementById("avPlayerObject") : null;
       const background = this.uiRefs?.postPlay?.querySelector(".player-post-play-background");
+      const hidden = Boolean(state.isVisible && (state.isTrailerPlaying || state.hasAutoPlayedTrailer));
+      const mode = hidden ? "hidden" : state.isVisible ? "mini" : "normal";
+      const syncAvPlayVisibility = () => {
+        if (!avPlayObject?.style) {
+          return;
+        }
+        if (this.postPlayAvPlaySurfaceNode === avPlayObject && this.postPlayAvPlaySurfaceHidden === hidden) {
+          return;
+        }
+        this.postPlayAvPlaySurfaceNode = avPlayObject;
+        this.postPlayAvPlaySurfaceHidden = hidden;
+        const visibility = hidden ? "hidden" : "visible";
+        if (avPlayObject.style.visibility !== visibility) {
+          avPlayObject.style.visibility = visibility;
+        }
+      };
+      if (mode === "normal" && !this.postPlayPlayerSurfaceStateKey) {
+        // The UI tick runs this several times a second. While the post-play
+        // window is away, only clear state a previous trailer could have left
+        // behind, and skip the unchanged writes on every later tick.
+        if (background?.classList?.contains?.("has-player-window")) {
+          background.classList.remove("has-player-window");
+        }
+        syncAvPlayVisibility();
+        // A previous trailer can leave the reused player element hidden/rounded.
+        if (video?.style?.borderRadius) video.style.borderRadius = "";
+        return;
+      }
       const viewportWidth = Math.max(1, Math.round(Number(window.innerWidth || 1920)));
       const viewportHeight = Math.max(1, Math.round(Number(window.innerHeight || 1080)));
       const fullRect = { x: 0, y: 0, width: viewportWidth, height: viewportHeight };
-      const hidden = Boolean(state.isVisible && (state.isTrailerPlaying || state.hasAutoPlayedTrailer));
-      const mode = hidden ? "hidden" : state.isVisible ? "mini" : "normal";
       const key = `${mode}:${usingAvPlay}:${viewportWidth}x${viewportHeight}:${document.documentElement?.dir || "ltr"}`;
       const targetRect = { ...fullRect };
       if (mode === "mini") {
+        const miniInset = Math.round(32 * postPlayUiScale());
         targetRect.width = Math.round(viewportWidth * 0.32);
         targetRect.height = Math.round(targetRect.width * (9 / 16));
-        targetRect.x = document.documentElement?.dir === "rtl" ? 32 : viewportWidth - targetRect.width - 32;
-        targetRect.y = 32;
+        targetRect.x = document.documentElement?.dir === "rtl" ? miniInset : viewportWidth - targetRect.width - miniInset;
+        targetRect.y = miniInset;
       }
 
       // The background is re-created when recommendations/focus change. Reapply
@@ -132,17 +163,10 @@ export function createPlayerScreenMethods29() {
       const initialMaskRect = mode === "mini" ? targetRect : this.postPlayPlayerSurfaceRect;
       if (mode !== "hidden" && initialMaskRect) {
         syncBackground(initialMaskRect);
-      } else {
-        background?.classList.remove("has-player-window");
+      } else if (background?.classList?.contains?.("has-player-window")) {
+        background.classList.remove("has-player-window");
       }
-      if (avPlayObject?.style) {
-        avPlayObject.style.visibility = hidden ? "hidden" : "visible";
-      }
-      if (mode === "normal" && !this.postPlayPlayerSurfaceStateKey) {
-        // A previous trailer can leave the reused player element hidden/rounded.
-        if (video?.style) video.style.borderRadius = "";
-        return;
-      }
+      syncAvPlayVisibility();
       if (key === this.postPlayPlayerSurfaceStateKey) return;
       this.postPlayPlayerSurfaceStateKey = key;
       this.cancelPostPlayPlayerSurfaceAnimation();
@@ -256,14 +280,46 @@ export function createPlayerScreenMethods29() {
       }
 
       if (!this.controlsVisible || this.isExternalFrameMode()) {
-        root.style.removeProperty("--player-action-controls-open-bottom");
+        if (this.playerActionOverlayLayoutKey !== "hidden") {
+          root.style.removeProperty("--player-action-controls-open-bottom");
+          this.playerActionOverlayLayoutKey = "hidden";
+          this.playerActionOverlaySettle = null;
+        }
         this.lastActionOverlayBottomPx = null;
+        return;
+      }
+
+      // The playback tick runs this several times a second, but the controls
+      // bar only changes size when its buttons, title, focus, orientation or
+      // viewport change. Reuse the last measurement instead of forcing two
+      // layout reads on every tick, but refresh once after its transition ends.
+      const layoutKey = [
+        String(this.renderedControlSignature || ""),
+        String(this.params?.playerTitle || ""),
+        String(this.params?.playerSubtitle || ""),
+        String(this.params?.playerEpisodeTitle || ""),
+        String(this.controlFocusZone || ""),
+        this.livePlaybackLatched ? 1 : 0,
+        this.postPlayVisibleForLayout ? 1 : 0,
+        Number(globalThis.innerWidth || 0),
+        Number(globalThis.innerHeight || 0)
+      ].join("|");
+      const now = Date.now();
+      const layoutSettle = this.playerActionOverlaySettle;
+      if (layoutKey === this.playerActionOverlayLayoutKey && (!layoutSettle || layoutSettle.settled || now < layoutSettle.until)) {
         return;
       }
 
       const measuredBottom = this.measurePlayerActionOverlayOffset();
       if (!Number.isFinite(measuredBottom) || measuredBottom <= 0) {
         return;
+      }
+      const layoutChanged = layoutKey !== this.playerActionOverlayLayoutKey;
+      this.playerActionOverlayLayoutKey = layoutKey;
+      if (!layoutChanged && layoutSettle && now >= layoutSettle.until) {
+        layoutSettle.settled = true;
+      } else {
+        this.playerActionOverlaySettle = { until: now + OVERLAY_LAYOUT_SETTLE_MS, settled: false };
       }
       if (Math.abs(Number(this.lastActionOverlayBottomPx || 0) - measuredBottom) < 1) {
         return;
@@ -409,7 +465,8 @@ export function createPlayerScreenMethods29() {
         return false;
       }
       const currentSeconds = Number(this.getPlaybackCurrentSeconds());
-      const baselineSeconds = Number(this.bufferingSpinnerBaselineSeconds);
+      const rawBaselineSeconds = this.bufferingSpinnerBaselineSeconds;
+      const baselineSeconds = rawBaselineSeconds == null ? NaN : Number(rawBaselineSeconds);
       if (Number.isFinite(currentSeconds) && Number.isFinite(baselineSeconds)) {
         if (currentSeconds > baselineSeconds + STARTUP_PLAYBACK_ADVANCE_EPSILON_SECONDS) {
           return false;
@@ -433,6 +490,8 @@ export function createPlayerScreenMethods29() {
     },
     resetLivePlaybackState() {
       this.livePlaybackLatched = false;
+      this.livePlaybackAvPlayProbeKey = null;
+      this.livePlaybackAvPlayProbeRetryAt = 0;
       this.liveDurationGrowth = new LiveDurationGrowth();
       // Keep the controller flag until the next tick: playStreamByUrl() runs
       // before the outgoing stream's final flush, which must still see whether
