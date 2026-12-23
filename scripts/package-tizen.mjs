@@ -322,6 +322,7 @@ async function stageTizenEngineFsService() {
     cp(
       path.join(rootDir, "services", "livetv-phone-config.cjs"),
       path.join(stagingDir, "services", "livetv-phone-config.cjs")
+    ),
     // The media and subtitle readers verify HTTPS against these roots on
     // Node 4.4.3 (#1984), also when the plugin service is not packaged.
     cp(

@@ -14202,6 +14202,625 @@ index 35083f93d3167b4dd632c9e5f76001e24877a1c5..0932e91ded5ec1c297188013cfdc96f9
      const midPlaybackErrorMessage = `${this.mediaErrorMessage(mediaErrorCode, playbackErrorDetail, currentSourceCandidate)}. Choose another source manually.`;
      const midPlaybackErrorOptions = {
        mediaErrorCode,
+diff --git a/js/ui/screens/search/searchRelevance.js b/js/ui/screens/search/searchRelevance.js
+new file mode 100644
+index 0000000000000000000000000000000000000000..45cbc87c2219d577212a5be6e8bf9563be3a81ba
+--- /dev/null
++++ b/js/ui/screens/search/searchRelevance.js
+@@ -0,0 +1,180 @@
++import { catalogSkipStep, catalogSupportsExtra } from "../../../core/addons/homeCatalogs.js";
++
++// Search relevance helpers for this fork: the upstream search screen shows one
++// unranked row per addon catalog and silently drops every catalog that fails or
++// times out. These functions add a merged, locally ranked "Top Results" row,
++// surface the sources that did not respond, and detect genre/theme queries
++// (a query like "Documentary" also queries the genre-capable catalogs).
++
++const DIACRITICS = /[\u0300-\u036f]/g;
++const NON_WORD = /[^a-z0-9\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uac00-\ud7af]+/g;
++
++export function normalizeSearchText(value) {
++  let text = String(value || "");
++  if (typeof text.normalize === "function") {
++    text = text.normalize("NFKD").replace(DIACRITICS, "");
++  }
++  return text.toLowerCase().replace(NON_WORD, " ").trim();
++}
++
++// 0: exact title, 1: title starts with the query, 2: some title word starts
++// with the query, 3: title contains the query, 4: no title match (the addon
++// matched something else, like an alternate-language title).
++export function titleMatchScore(query, title) {
++  const normalizedQuery = normalizeSearchText(query);
++  if (!normalizedQuery) return 4;
++  const normalizedTitle = normalizeSearchText(title);
++  if (!normalizedTitle) return 4;
++  if (normalizedTitle === normalizedQuery) return 0;
++  if (normalizedTitle.indexOf(normalizedQuery) === 0) return 1;
++  const words = normalizedTitle.split(" ");
++  if (words.some((word) => word.indexOf(normalizedQuery) === 0)) return 2;
++  if (normalizedTitle.indexOf(normalizedQuery) !== -1) return 3;
++  return 4;
++}
++
++function isAnimeCatalogType(type) {
++  return String(type || "").toLowerCase().indexOf("anime") !== -1;
++}
++
++// Anime catalogs fuzzy-match loosely, which floods the results with titles the
++// user did not ask for. Loose anime matches (score above word-prefix) rank one
++// tier lower; exact and prefix matches are left untouched.
++const GENRE_MATCH_SCORE = 3.5;
++const NO_MATCH_SCORE = 4;
++
++export function buildMergedSearchRow(pools = [], options = {}) {
++  const query = String(options.query || "");
++  if (!normalizeSearchText(query)) return null;
++
++  const itemLimit = Number(options.itemLimit) || 14;
++  // The row markup shows a See All card at 15+ items; a merged row has no
++  // single catalog to see, so stay under that threshold.
++  const cap = Math.min(14, Math.max(1, itemLimit));
++  const title = String(options.title || "Top Results");
++
++  const byId = new Map();
++  const order = [];
++  pools.forEach((pool) => {
++    const genrePool = Boolean(pool?.genreMatch);
++    const animePool = isAnimeCatalogType(pool?.type);
++    const items = Array.isArray(pool?.items) ? pool.items : [];
++    items.forEach((rawItem) => {
++      const item = rawItem || {};
++      const key = String(item.id || item.imdb_id || item.name || "");
++      if (!key) return;
++      const existing = byId.get(key);
++      if (existing) {
++        existing.occurrences += 1;
++        return;
++      }
++      const stamped = Object.assign({}, item, {
++        addonBaseUrl: item.addonBaseUrl || pool.addonBaseUrl || "",
++        addonId: item.addonId || pool.addonId || "",
++        addonName: item.addonName || pool.addonName || ""
++      });
++      const score = genrePool ? GENRE_MATCH_SCORE : titleMatchScore(query, stamped.name);
++      byId.set(key, {
++        item: stamped,
++        score,
++        animePool,
++        occurrences: 1,
++        firstSeen: order.length
++      });
++      order.push(key);
++    });
++  });
++
++  const ranked = order
++    .map((key) => byId.get(key))
++    .map((entry) => ({
++      entry,
++      effectiveScore: entry.score + (entry.animePool && entry.score > 2 ? 1 : 0)
++    }))
++    .filter((wrapped) => wrapped.effectiveScore < NO_MATCH_SCORE)
++    .sort((a, b) => {
++      if (a.effectiveScore !== b.effectiveScore) return a.effectiveScore - b.effectiveScore;
++      if (a.entry.occurrences !== b.entry.occurrences) return b.entry.occurrences - a.entry.occurrences;
++      return a.entry.firstSeen - b.entry.firstSeen;
++    })
++    .slice(0, cap)
++    .map((wrapped) => wrapped.entry.item);
++
++  if (!ranked.length) return null;
++
++  return {
++    title,
++    subtitle: "",
++    type: "",
++    merged: true,
++    addonBaseUrl: "",
++    addonId: "search-merged",
++    addonName: "",
++    catalogId: "search-merged-top-results",
++    catalogName: title,
++    nextSkip: 0,
++    hasMore: false,
++    initialItems: ranked,
++    supportsSkip: false,
++    skipStep: 100,
++    items: ranked
++  };
++}
++
++// A catalog that fails or times out is invisible in the upstream UI: it is
++// dropped exactly like a catalog with no results. Collect them so the search
++// screen can say which sources did not answer.
++export function collectSearchSourceIssues(responses = []) {
++  const issues = [];
++  responses.forEach((entry) => {
++    const result = entry?.result;
++    if (!result || result.status === "success") return;
++    const catalog = entry.catalog || {};
++    const name = String(catalog.catalogName || catalog.catalogId || "Catalog").trim() || "Catalog";
++    const reason = String(result.message || "") === "timeout" ? "timeout" : "error";
++    if (issues.some((issue) => issue.name === name && issue.reason === reason)) return;
++    issues.push({ name, reason });
++    if (issues.length >= 6) return;
++  });
++  return issues;
++}
++
++// When the query names a genre that installed catalogs declare ("Documentary",
++// "Horror", ...), also query those catalogs with the genre extra. Catalogs the
++// search fan-out already queries (search + genre in one catalog) are skipped so
++// no catalog is asked twice for the same query.
++export function buildGenreSearchTargets(addons = [], query = "", searchTargets = []) {
++  const normalizedQuery = normalizeSearchText(query);
++  if (!normalizedQuery) return [];
++  const searchedKeys = new Set(
++    (Array.isArray(searchTargets) ? searchTargets : []).map((target) => `${target?.addonBaseUrl}|${target?.catalogId}`)
++  );
++  const targets = [];
++  (Array.isArray(addons) ? addons : []).forEach((addon) => {
++    (addon.catalogs || []).forEach((catalog) => {
++      const key = `${addon.baseUrl}|${catalog.id}`;
++      if (searchedKeys.has(key)) return;
++      if (!catalogSupportsExtra(catalog, "genre")) return;
++      const hasUnsupportedRequiredExtra = (catalog.extra || []).some(
++        (extra) => extra?.isRequired && String(extra?.name || "") !== "genre"
++      );
++      if (hasUnsupportedRequiredExtra) return;
++      const genreExtra = (catalog.extra || []).find((extra) => String(extra?.name || "") === "genre");
++      const options = Array.isArray(genreExtra?.options) ? genreExtra.options : [];
++      const match = options.find((option) => normalizeSearchText(option) === normalizedQuery);
++      if (!match) return;
++      targets.push({
++        addonBaseUrl: addon.baseUrl,
++        addonId: addon.id,
++        addonName: addon.displayName,
++        catalogId: catalog.id,
++        catalogName: catalog.name,
++        type: catalog.apiType,
++        supportsSkip: catalogSupportsExtra(catalog, "skip"),
++        skipStep: catalogSkipStep(catalog),
++        genreExtra: String(match)
++      });
++    });
++  });
++  return targets;
++}
+diff --git a/js/ui/screens/search/searchRelevance.test.mjs b/js/ui/screens/search/searchRelevance.test.mjs
+new file mode 100644
+index 0000000000000000000000000000000000000000..3618558ed0c4876ccea3d416e201232378d6203b
+--- /dev/null
++++ b/js/ui/screens/search/searchRelevance.test.mjs
+@@ -0,0 +1,182 @@
++import test from "node:test";
++import assert from "node:assert/strict";
++
++import {
++  normalizeSearchText,
++  titleMatchScore,
++  buildMergedSearchRow,
++  collectSearchSourceIssues,
++  buildGenreSearchTargets
++} from "./searchRelevance.js";
++
++test("normalizeSearchText lowercases, strips diacritics and punctuation", () => {
++  assert.equal(normalizeSearchText("Chicago Med"), "chicago med");
++  assert.equal(normalizeSearchText("Méd"), "med");
++  assert.equal(normalizeSearchText("  The-Nightmare!!  "), "the nightmare");
++  assert.equal(normalizeSearchText(""), "");
++});
++
++test("titleMatchScore ranks exact, prefix, word-prefix, contains and no match", () => {
++  assert.equal(titleMatchScore("chicago med", "Chicago Med"), 0);
++  assert.equal(titleMatchScore("med", "Medical Center"), 1);
++  assert.equal(titleMatchScore("med", "Chicago Med"), 2);
++  assert.equal(titleMatchScore("med", "Comedy Central"), 3);
++  assert.equal(titleMatchScore("med", "The Bear"), 4);
++  assert.equal(titleMatchScore("", "Anything"), 4);
++});
++
++test("buildMergedSearchRow merges pools, dedupes by id and ranks by title match", () => {
++  const row = buildMergedSearchRow(
++    [
++      {
++        type: "series",
++        addonBaseUrl: "https://cinemeta",
++        addonId: "cinemeta",
++        addonName: "Cinemeta",
++        items: [
++          { id: "tt1", name: "Medici" },
++          { id: "tt2", name: "Chicago Med" },
++          { id: "tt3", name: "The Bear" }
++        ]
++      },
++      {
++        type: "anime.series",
++        addonBaseUrl: "https://aiomd",
++        addonId: "aiomd",
++        addonName: "AIOMetadata",
++        items: [
++          { id: "tt2", name: "Chicago Med" },
++          { id: "tt4", name: "Medaka Box" },
++          { id: "tt5", name: "Fushigi na Kusuri" }
++        ]
++      }
++    ],
++    { query: "med", itemLimit: 18 }
++  );
++  assert.ok(row, "a merged row is built");
++  const names = row.items.map((item) => item.name);
++  // Prefix matches first ("Medaka" starts with "med"), then the word-prefix
++  // match; the non-matching titles are dropped entirely.
++  assert.deepEqual(names, ["Medici", "Medaka Box", "Chicago Med"]);
++  assert.equal(row.items.length <= 14, true, "no See All card threshold");
++  const chicago = row.items.find((item) => item.id === "tt2");
++  assert.equal(chicago.addonBaseUrl, "https://cinemeta", "first source wins the stamp");
++  assert.equal(row.catalogId, "search-merged-top-results");
++  assert.equal(row.hasMore, false);
++});
++
++test("buildMergedSearchRow returns null when nothing matches the query", () => {
++  const row = buildMergedSearchRow(
++    [{ type: "movie", addonBaseUrl: "a", addonId: "a", addonName: "A", items: [{ id: "x", name: "Totally Different" }] }],
++    { query: "med" }
++  );
++  assert.equal(row, null);
++});
++
++test("buildMergedSearchRow keeps anime title matches but drops loose anime noise", () => {
++  const row = buildMergedSearchRow(
++    [
++      {
++        type: "movie",
++        addonBaseUrl: "a",
++        addonId: "a",
++        addonName: "A",
++        items: [
++          { id: "m1", name: "Mediocre Movie" },
++          { id: "m2", name: "Comedy Duo" }
++        ]
++      },
++      {
++        type: "anime.movie",
++        addonBaseUrl: "b",
++        addonId: "b",
++        addonName: "B",
++        items: [
++          { id: "a1", name: "Medaka Box" },
++          { id: "a2", name: "Blamed for Nothing" }
++        ]
++      }
++    ],
++    { query: "med" }
++  );
++  assert.deepEqual(
++    row.items.map((item) => item.name),
++    ["Mediocre Movie", "Medaka Box", "Comedy Duo"],
++    "the anime word-prefix match stays, but the anime item that only contains the query is dropped"
++  );
++});
++
++test("buildMergedSearchRow places genre-matched items after title matches", () => {
++  const row = buildMergedSearchRow(
++    [
++      {
++        type: "series",
++        addonBaseUrl: "a",
++        addonId: "a",
++        addonName: "A",
++        items: [{ id: "d1", name: "Documentary Now" }]
++      },
++      {
++        genreMatch: true,
++        type: "series",
++        addonBaseUrl: "b",
++        addonId: "b",
++        addonName: "B",
++        items: [{ id: "d2", name: "Planet Earth" }]
++      }
++    ],
++    { query: "documentary" }
++  );
++  assert.deepEqual(
++    row.items.map((item) => item.name),
++    ["Documentary Now", "Planet Earth"],
++    "the genre result survives but ranks after the title match"
++  );
++});
++
++test("collectSearchSourceIssues lists failures and timeouts only", () => {
++  const issues = collectSearchSourceIssues([
++    { catalog: { catalogName: "Movies" }, result: { status: "success", data: { items: [{ id: "x" }] } } },
++    { catalog: { catalogName: "Slow Sports" }, result: { status: "error", message: "timeout" } },
++    { catalog: { catalogId: "broken" }, result: { status: "error", message: "fetch_failed" } },
++    { catalog: { catalogName: "Slow Sports" }, result: { status: "error", message: "timeout" } }
++  ]);
++  assert.equal(issues.length, 2);
++  assert.deepEqual(issues[0], { name: "Slow Sports", reason: "timeout" });
++  assert.equal(issues[1].reason, "error");
++});
++
++test("buildGenreSearchTargets finds declared genres and skips already-searched catalogs", () => {
++  const addons = [
++    {
++      baseUrl: "https://addon",
++      id: "addon",
++      displayName: "Addon",
++      catalogs: [
++        { id: "search.movies", name: "Movies", apiType: "movie", extra: [{ name: "search", isRequired: true }] },
++        {
++          id: "top",
++          name: "Top",
++          apiType: "movie",
++          extra: [{ name: "search" }, { name: "genre", options: ["Horror", "Documentary"] }]
++        },
++        { id: "byYear", name: "By Year", apiType: "movie", extra: [{ name: "genre", isRequired: true }] }
++      ]
++    }
++  ];
++  const searchTargets = [
++    { addonBaseUrl: "https://addon", catalogId: "search.movies" },
++    { addonBaseUrl: "https://addon", catalogId: "top" }
++  ];
++  // "top" supports both search and genre, so the search fan-out already covers it.
++  let targets = buildGenreSearchTargets(addons, "documentary", searchTargets);
++  assert.deepEqual(targets, []);
++
++  targets = buildGenreSearchTargets(addons, "documentary", [{ addonBaseUrl: "https://addon", catalogId: "search.movies" }]);
++  assert.equal(targets.length, 1);
++  assert.equal(targets[0].catalogId, "top");
++  assert.equal(targets[0].genreExtra, "Documentary");
++  assert.equal(targets[0].type, "movie");
++
++  assert.deepEqual(buildGenreSearchTargets(addons, "christmas", searchTargets), [], "undeclared themes match nothing");
++});
+diff --git a/js/ui/screens/search/searchScreen.js b/js/ui/screens/search/searchScreen.js
+index 461830c2387ddd62c9c961497d57039c7896c738..29c2f7ac2ba905cc63c0aa3153f839ebe1dd8115 100644
+--- a/js/ui/screens/search/searchScreen.js
++++ b/js/ui/screens/search/searchScreen.js
+@@ -54,6 +54,11 @@ import { createSearchScreenMethods03 } from "./searchScreenMethods-03-render-rec
+ import { createSearchScreenMethods04 } from "./searchScreenMethods-04-open-sidebar.js";
+ import { createSearchScreenMethods05 } from "./searchScreenMethods-05-ensure-header-visible.js";
+ import { createSearchScreenMethods06 } from "./searchScreenMethods-06-activate-action-node.js";
++import {
++  buildMergedSearchRow,
++  collectSearchSourceIssues,
++  buildGenreSearchTargets
++} from "./searchRelevance.js";
+ 
+ export {
+   Router,
+@@ -125,16 +130,22 @@ export {
+   formatDateLabel,
+   formatReleaseYear,
+   withTimeout,
+-  buildRowStateKey
++  buildRowStateKey,
++  buildMergedSearchRow,
++  collectSearchSourceIssues,
++  buildGenreSearchTargets
+ };
+ const POSTER_HOLD_DELAY_MS = 650;
+ const SEARCH_RESULTS_PER_ROW_DEFAULT = 18;
+ const SEARCH_RESULTS_PER_ROW_CONSTRAINED = 12;
+ const SEARCH_DISCOVER_RESULTS_PER_ROW_DEFAULT = 14;
+ const SEARCH_DISCOVER_RESULTS_PER_ROW_CONSTRAINED = 10;
+-const SEARCH_CATALOG_BATCH_SIZE_CONSTRAINED = 3;
+-const SEARCH_CATALOG_TIMEOUT_MS_DEFAULT = 3500;
+-const SEARCH_CATALOG_TIMEOUT_MS_CONSTRAINED = 6500;
++const SEARCH_CATALOG_BATCH_SIZE_CONSTRAINED = 6;
++// Catalogs are asked in parallel by every addon; the wire cost per catalog is one
++// small GET. The old 3.5s/6.5s ceilings were tuned for fast datacenter addons and
++// silently dropped slower sources (self-hosted ones, weak TV Wi-Fi) as "no results".
++const SEARCH_CATALOG_TIMEOUT_MS_DEFAULT = 8000;
++const SEARCH_CATALOG_TIMEOUT_MS_CONSTRAINED = 15000;
+ // Android folds catalog-row updates into one paint while responses are still
+ // pending; 250 ms keeps that cadence without rebuilding the row markup nonstop.
+ const SEARCH_ROW_PUBLISH_THROTTLE_MS = 250;
+diff --git a/js/ui/screens/search/searchScreenMethods-01-get-route-state-key.js b/js/ui/screens/search/searchScreenMethods-01-get-route-state-key.js
+index 2848d496366c5e0a43c7cb2051541170cc6e821f..c21cbf8fd609d37f189f3f19e64c4087421e0beb 100644
+--- a/js/ui/screens/search/searchScreenMethods-01-get-route-state-key.js
++++ b/js/ui/screens/search/searchScreenMethods-01-get-route-state-key.js
+@@ -301,6 +301,12 @@ export function createSearchScreenMethods01() {
+         `;
+       this.searchRouteEnterPending = false;
+     },
++    withMergedSearchRow(rows) {
++      const merged = this.searchMergedRow;
++      // An empty rows list can still carry genre-only results in the merged row.
++      if (!merged || !Array.isArray(rows)) return rows;
++      return [merged, ...rows];
++    },
+     async reloadRows() {
+       const token = this.loadToken;
+       const query = this.query;
+@@ -310,7 +316,7 @@ export function createSearchScreenMethods01() {
+           token,
+           onRowsPublished: (rows) => {
+             if (token !== this.loadToken) return;
+-            this.rows = rows;
++            this.rows = this.withMergedSearchRow(rows);
+             this.resultsQuery = query;
+             this.updateResultsView();
+           }
+@@ -321,6 +327,7 @@ export function createSearchScreenMethods01() {
+         rows = [];
+       }
+       if (token !== this.loadToken) return;
++      rows = this.mode === "search" ? this.withMergedSearchRow(rows) : rows;
+       this.rows = rows;
+       this.resultsQuery = query;
+       void this.refreshWatchedTitleIds().then(() => {
+diff --git a/js/ui/screens/search/searchScreenMethods-02-load-discover-rows.js b/js/ui/screens/search/searchScreenMethods-02-load-discover-rows.js
+index 9620c3d4b1e3562d73cf2cadfb599fc0e73e8443..5fe91340103d8ccd4491a6e1fe12fda9a3cf8624 100644
+--- a/js/ui/screens/search/searchScreenMethods-02-load-discover-rows.js
++++ b/js/ui/screens/search/searchScreenMethods-02-load-discover-rows.js
+@@ -14,6 +14,9 @@ export function createSearchScreenMethods02() {
+     filterReleasedItems,
+     buildSearchScheduleIndices,
+     buildSearchTargets,
++    buildMergedSearchRow,
++    collectSearchSourceIssues,
++    buildGenreSearchTargets,
+     catalogSkipStep,
+     catalogSupportsExtra,
+     escapeHtml,
+@@ -140,12 +143,19 @@ export function createSearchScreenMethods02() {
+       const addons = await addonRepository.getInstalledAddons({ includeMediaServers: true });
+       if (token !== this.loadToken) return [];
+       const searchableCatalogs = buildSearchTargets(addons);
+-      const scheduleIndices = buildSearchScheduleIndices(searchableCatalogs);
++      // A query that names a declared genre ("Documentary", "Horror", ...) also
++      // queries the genre-capable catalogs, so theme searches can find content
++      // whose titles never mention the theme.
++      const genreCatalogs =
++        typeof buildGenreSearchTargets === "function" ? buildGenreSearchTargets(addons, query, searchableCatalogs) : [];
++      const allCatalogs = searchableCatalogs.concat(genreCatalogs);
++      const scheduleIndices = buildSearchScheduleIndices(allCatalogs);
+       const batchSize = getSearchCatalogBatchSize();
+       const itemLimit = getSearchResultsPerRow();
+-      const responses = new Array(searchableCatalogs.length);
++      const responses = new Array(allCatalogs.length);
+       let nextScheduleIndex = 0;
+       let publishedRowCount = 0;
++      let publishedSignature = "";
+       let publishTimer = null;
+       const runCatalogSearch = async (catalog) => {
+         const controller = typeof AbortController === "function" ? new AbortController() : null;
+@@ -162,7 +172,7 @@ export function createSearchScreenMethods02() {
+               type: catalog.type,
+               skip: 0,
+               skipStep: catalog.skipStep,
+-              extraArgs: { search: query },
++              extraArgs: catalog.genreExtra ? { genre: catalog.genreExtra } : { search: query },
+               supportsSkip: catalog.supportsSkip,
+               signal: controller?.signal || null
+             }),
+@@ -182,9 +192,44 @@ export function createSearchScreenMethods02() {
+         }
+       };
+ 
++      // Genre pools and the ranked "Top Results" row are shared with the render
++      // layer through the screen object; upstream test harnesses stub internals,
++      // so every helper call here stays guarded.
++      const stashSearchExtras = () => {
++        if (typeof collectSearchSourceIssues === "function") {
++          this.searchSourceIssues = collectSearchSourceIssues(responses);
++        }
++        if (typeof buildMergedSearchRow !== "function") {
++          this.searchMergedRow = null;
++          return;
++        }
++        const pools = responses
++          .filter(({ result } = {}) => result?.status === "success" && result?.data?.items?.length)
++          .map(({ catalog, result }) => {
++            const rawItems = result?.data?.items || [];
++            const items = this.layoutPrefs?.hideUnreleasedContent ? filterReleasedItems(rawItems) : rawItems;
++            return {
++              type: catalog.type,
++              addonBaseUrl: catalog.addonBaseUrl,
++              addonId: catalog.addonId,
++              addonName: catalog.addonName,
++              genreMatch: Boolean(catalog.genreExtra),
++              items
++            };
++          });
++        this.searchMergedRow = buildMergedSearchRow(pools, {
++          query,
++          itemLimit,
++          title: t("search_top_results_title", {}, "Top Results")
++        });
++      };
++
+       const buildRows = () =>
+         responses
+-          .filter(({ result } = {}) => result?.status === "success" && result?.data?.items?.length)
++          .filter(
++            ({ catalog, result } = {}) =>
++              !catalog?.genreExtra && result?.status === "success" && result?.data?.items?.length
++          )
+           .map(({ catalog, result }) => {
+             const rawItems = result?.data?.items || [];
+             const items = this.layoutPrefs?.hideUnreleasedContent ? filterReleasedItems(rawItems) : rawItems;
+@@ -222,8 +267,14 @@ export function createSearchScreenMethods02() {
+           return;
+         }
+         const rows = buildRows();
+-        if (!rows.length || rows.length === publishedRowCount) return;
++        if (!rows.length) return;
++        // Republish when a row appears or any row gains items, not only when
++        // the row count changes: a catalog that returns late fills its row in.
++        const signature = `${rows.length}:${rows.reduce((total, row) => total + (row.items || []).length, 0)}`;
++        if (signature === publishedSignature) return;
+         publishedRowCount = rows.length;
++        publishedSignature = signature;
++        stashSearchExtras();
+         onRowsPublished(rows);
+       };
+ 
+@@ -245,27 +296,47 @@ export function createSearchScreenMethods02() {
+           const index = scheduleIndices[nextScheduleIndex];
+           nextScheduleIndex += 1;
+           if (typeof index !== "number") return;
+-          responses[index] = await runCatalogSearch(searchableCatalogs[index]);
++          responses[index] = await runCatalogSearch(allCatalogs[index]);
+           publishAfterCatalog();
+         }
+       };
+-      const workerCount = Math.min(batchSize > 0 ? batchSize : searchableCatalogs.length, searchableCatalogs.length);
++      const workerCount = Math.min(batchSize > 0 ? batchSize : allCatalogs.length, allCatalogs.length);
+       await Promise.all(Array.from({ length: workerCount }, () => runWorker()));
+ 
+       if (publishTimer !== null) {
+         clearTimeout(publishTimer);
+         publishTimer = null;
+       }
++      if (token === this.loadToken) {
++        stashSearchExtras();
++      }
+       return buildRows();
+     },
++    renderSourceNotice() {
++      const issues = Array.isArray(this.searchSourceIssues) ? this.searchSourceIssues : [];
++      if (!issues.length) return "";
++      const names = issues.slice(0, 4).map((issue) => issue.name);
++      const more = issues.length > names.length ? "…" : "";
++      const label = t(
++        "search_sources_failed",
++        { count: issues.length },
++        `${issues.length} source${issues.length === 1 ? "" : "s"} didn't respond (${names.join(", ")}${more}). Results may be incomplete.`
++      );
++      return `<div class="search-results-subtitle search-source-notice">${escapeHtml(label)}</div>`;
++    },
+     renderRows() {
+       if (!Array.isArray(this.rows) || !this.rows.length) {
+         if (this.mode === "search") {
++          const notice = this.renderSourceNotice();
++          const subtitle = notice
++            ? t("search_no_results_partial_subtitle", {}, "The sources that responded found nothing for that search.")
++            : t("search_no_results_subtitle", {}, "Try searching with different keywords");
+           return `
+               <div class="search-empty-state search-empty-state-results">
+                 <span class="search-empty-icon material-icons" aria-hidden="true">search</span>
+                 <h2>${escapeHtml(t("search_no_results_title", {}, "No Results"))}</h2>
+-                <p>${escapeHtml(t("search_no_results_subtitle", {}, "Try searching with different keywords"))}</p>
++                <p>${escapeHtml(subtitle)}</p>
++                ${notice}
+               </div>
+             `;
+         }
+@@ -285,7 +356,8 @@ export function createSearchScreenMethods02() {
+           `;
+       }
+ 
+-      return this.rows.map((row, rowIndex) => renderRowHtml(this, row, rowIndex)).join("");
++      const rowsHtml = this.rows.map((row, rowIndex) => renderRowHtml(this, row, rowIndex)).join("");
++      return this.mode === "search" ? rowsHtml + this.renderSourceNotice() : rowsHtml;
+     },
+     renderRow(row = {}, rowIndex = 0) {
+       return renderRowHtml(this, row, rowIndex);
 diff --git a/js/ui/screens/settings/settingsScreenContextDependenciesSources.js b/js/ui/screens/settings/settingsScreenContextDependenciesSources.js
 index 94ddec9f7f138f0c0d1917c56a9e69b5cb3f977e..20247a78903d5ba1cb6a4fafbcc78266270efcad 100644
 --- a/js/ui/screens/settings/settingsScreenContextDependenciesSources.js
@@ -14637,7 +15256,7 @@ index 61ec5d76a1b9da8a439e7a68de89d7cb3864a9c6..6fa485d69fe1e54d85bb379428bc6f46
    chromiumVersion: 56,
    // ES5 bundle target for webOS 3.x (Chromium 38) and Tizen 3 (Chromium 47).
 diff --git a/scripts/package-tizen.mjs b/scripts/package-tizen.mjs
-index f22d609d476ac49f99bc6aba5c17a72881b6a3b2..ce9ca1f1c63f028cc34124e99b0da2ffc35fc54f 100644
+index f22d609d476ac49f99bc6aba5c17a72881b6a3b2..1b3d431ec9289d269971c773e7373a6a7f3d0a90 100644
 --- a/scripts/package-tizen.mjs
 +++ b/scripts/package-tizen.mjs
 @@ -23,10 +23,10 @@ const requireConfiguredRuntimeEnv = /^(1|true|yes|on)$/i.test(
@@ -14670,7 +15289,7 @@ index f22d609d476ac49f99bc6aba5c17a72881b6a3b2..ce9ca1f1c63f028cc34124e99b0da2ff
    ].forEach(function registerKey(keyName) {
      try {
        tvInput.registerKey(keyName);
-@@ -312,6 +318,10 @@ async function stageTizenEngineFsService() {
+@@ -312,6 +318,11 @@ async function stageTizenEngineFsService() {
        path.join(stagingDir, tizenEngineFsRuntimeDirRelativePath),
        { recursive: true }
      ),
@@ -14678,6 +15297,7 @@ index f22d609d476ac49f99bc6aba5c17a72881b6a3b2..ce9ca1f1c63f028cc34124e99b0da2ff
 +    cp(
 +      path.join(rootDir, "services", "livetv-phone-config.cjs"),
 +      path.join(stagingDir, "services", "livetv-phone-config.cjs")
++    ),
      // The media and subtitle readers verify HTTPS against these roots on
      // Node 4.4.3 (#1984), also when the plugin service is not packaged.
      cp(

@@ -301,6 +301,12 @@ export function createSearchScreenMethods01() {
         `;
       this.searchRouteEnterPending = false;
     },
+    withMergedSearchRow(rows) {
+      const merged = this.searchMergedRow;
+      // An empty rows list can still carry genre-only results in the merged row.
+      if (!merged || !Array.isArray(rows)) return rows;
+      return [merged, ...rows];
+    },
     async reloadRows() {
       const token = this.loadToken;
       const query = this.query;
@@ -310,7 +316,7 @@ export function createSearchScreenMethods01() {
           token,
           onRowsPublished: (rows) => {
             if (token !== this.loadToken) return;
-            this.rows = rows;
+            this.rows = this.withMergedSearchRow(rows);
             this.resultsQuery = query;
             this.updateResultsView();
           }
@@ -321,6 +327,7 @@ export function createSearchScreenMethods01() {
         rows = [];
       }
       if (token !== this.loadToken) return;
+      rows = this.mode === "search" ? this.withMergedSearchRow(rows) : rows;
       this.rows = rows;
       this.resultsQuery = query;
       void this.refreshWatchedTitleIds().then(() => {

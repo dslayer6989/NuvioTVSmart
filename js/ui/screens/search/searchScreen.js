@@ -54,6 +54,11 @@ import { createSearchScreenMethods03 } from "./searchScreenMethods-03-render-rec
 import { createSearchScreenMethods04 } from "./searchScreenMethods-04-open-sidebar.js";
 import { createSearchScreenMethods05 } from "./searchScreenMethods-05-ensure-header-visible.js";
 import { createSearchScreenMethods06 } from "./searchScreenMethods-06-activate-action-node.js";
+import {
+  buildMergedSearchRow,
+  collectSearchSourceIssues,
+  buildGenreSearchTargets
+} from "./searchRelevance.js";
 
 export {
   Router,
@@ -125,16 +130,22 @@ export {
   formatDateLabel,
   formatReleaseYear,
   withTimeout,
-  buildRowStateKey
+  buildRowStateKey,
+  buildMergedSearchRow,
+  collectSearchSourceIssues,
+  buildGenreSearchTargets
 };
 const POSTER_HOLD_DELAY_MS = 650;
 const SEARCH_RESULTS_PER_ROW_DEFAULT = 18;
 const SEARCH_RESULTS_PER_ROW_CONSTRAINED = 12;
 const SEARCH_DISCOVER_RESULTS_PER_ROW_DEFAULT = 14;
 const SEARCH_DISCOVER_RESULTS_PER_ROW_CONSTRAINED = 10;
-const SEARCH_CATALOG_BATCH_SIZE_CONSTRAINED = 3;
-const SEARCH_CATALOG_TIMEOUT_MS_DEFAULT = 3500;
-const SEARCH_CATALOG_TIMEOUT_MS_CONSTRAINED = 6500;
+const SEARCH_CATALOG_BATCH_SIZE_CONSTRAINED = 6;
+// Catalogs are asked in parallel by every addon; the wire cost per catalog is one
+// small GET. The old 3.5s/6.5s ceilings were tuned for fast datacenter addons and
+// silently dropped slower sources (self-hosted ones, weak TV Wi-Fi) as "no results".
+const SEARCH_CATALOG_TIMEOUT_MS_DEFAULT = 8000;
+const SEARCH_CATALOG_TIMEOUT_MS_CONSTRAINED = 15000;
 // Android folds catalog-row updates into one paint while responses are still
 // pending; 250 ms keeps that cadence without rebuilding the row markup nonstop.
 const SEARCH_ROW_PUBLISH_THROTTLE_MS = 250;
