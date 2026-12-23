@@ -1,4 +1,5 @@
 /* eslint-disable no-unused-vars */
+import { requestAppExit } from "./appExit.js";
 import * as internals from "./router.js";
 
 const HISTORY_BACK_FALLBACK_MS = 220;
@@ -31,6 +32,12 @@ function detachScreenTrailerIframesForHistoryBack(screen) {
       screen.stopTrailerPlaybackForNavigation();
     }
   } catch (_) {}
+}
+
+function notifyRouteChanged() {
+  if (typeof globalThis.dispatchEvent === "function" && typeof Event === "function") {
+    globalThis.dispatchEvent(new Event("nuvio-route-changed"));
+  }
 }
 
 export function createRouterMethods03() {
@@ -67,8 +74,11 @@ export function createRouterMethods03() {
         return;
       }
 
+      const navigationSequence = Number(this._navigationSequence || 0) + 1;
+      this._navigationSequence = navigationSequence;
+
       if (this.current === "home") {
-        Platform.exitApp();
+        requestAppExit();
         return;
       }
 
@@ -138,6 +148,7 @@ export function createRouterMethods03() {
             this.routes[this.current].cleanup?.();
             this.current = "home";
             this.currentParams = {};
+            notifyRouteChanged();
             await this.routes.home.mount(
               {},
               {
@@ -160,17 +171,30 @@ export function createRouterMethods03() {
           return;
         }
 
-        Platform.exitApp();
+        requestAppExit();
         return;
       }
 
-      const previous = this.stack.pop();
+      const previous = this.stack[this.stack.length - 1];
       const previousRoute = getStackEntryRoute(previous);
       const previousParams = getStackEntryParams(previous);
+      const previousEntry = this.routes[previousRoute];
 
-      if (!previousRoute || !this.routes[previousRoute]) {
+      if (!previousRoute || !previousEntry) {
         return;
       }
+
+      let previousScreen = previousEntry;
+      if (previousEntry.__nuvioChunkedRoute) {
+        previousScreen = typeof this.resolveRouteScreen === "function" ? await this.resolveRouteScreen(previousRoute) : previousEntry;
+        if (!previousScreen) {
+          return;
+        }
+        if (this._navigationSequence !== navigationSequence) {
+          return;
+        }
+      }
+      this.stack.pop();
 
       const fromRoute = this.current;
       const guardId = this.beginRouteReturnBackGuard?.(true);
@@ -179,12 +203,13 @@ export function createRouterMethods03() {
         this.routes[this.current].cleanup?.();
         this.current = previousRoute;
         this.currentParams = previousParams;
+        notifyRouteChanged();
         const navigationContext = this.resolveNavigationContext(previousRoute, previousParams, {
           isBackNavigation: true,
           previousRoute: fromRoute
         });
 
-        await this.routes[previousRoute].mount(previousParams, navigationContext);
+        await previousScreen.mount(previousParams, navigationContext);
       } finally {
         this.completeRouteReturnBackGuard?.(guardId);
       }

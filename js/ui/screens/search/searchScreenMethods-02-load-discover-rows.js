@@ -9,10 +9,14 @@ export function createSearchScreenMethods02() {
     I18n,
     contentTextDirection,
     isTitleItemWatched,
+    renderTitleStatusBadge,
     renderTitleWatchedBadge,
     filterReleasedItems,
     buildSearchScheduleIndices,
     buildSearchTargets,
+    buildMergedSearchRow,
+    collectSearchSourceIssues,
+    buildGenreSearchTargets,
     catalogSkipStep,
     catalogSupportsExtra,
     escapeHtml,
@@ -23,6 +27,7 @@ export function createSearchScreenMethods02() {
     getSearchDiscoverResultsPerRow,
     getSearchCatalogBatchSize,
     getSearchCatalogTimeoutMs,
+    SEARCH_ROW_PUBLISH_THROTTLE_MS,
     formatReleaseYear,
     withTimeout,
     buildRowStateKey
@@ -134,16 +139,24 @@ export function createSearchScreenMethods02() {
       this.activeSearchControllers = new Set();
       controllers?.forEach((controller) => controller.abort());
     },
-    async searchRows(query, { token = this.loadToken, onFirstResults = null } = {}) {
+    async searchRows(query, { token = this.loadToken, onRowsPublished = null } = {}) {
       const addons = await addonRepository.getInstalledAddons({ includeMediaServers: true });
       if (token !== this.loadToken) return [];
       const searchableCatalogs = buildSearchTargets(addons);
-      const scheduleIndices = buildSearchScheduleIndices(searchableCatalogs);
+      // A query that names a declared genre ("Documentary", "Horror", ...) also
+      // queries the genre-capable catalogs, so theme searches can find content
+      // whose titles never mention the theme.
+      const genreCatalogs =
+        typeof buildGenreSearchTargets === "function" ? buildGenreSearchTargets(addons, query, searchableCatalogs) : [];
+      const allCatalogs = searchableCatalogs.concat(genreCatalogs);
+      const scheduleIndices = buildSearchScheduleIndices(allCatalogs);
       const batchSize = getSearchCatalogBatchSize();
       const itemLimit = getSearchResultsPerRow();
-      const responses = new Array(searchableCatalogs.length);
+      const responses = new Array(allCatalogs.length);
       let nextScheduleIndex = 0;
-      let publishedFirstResults = false;
+      let publishedRowCount = 0;
+      let publishedSignature = "";
+      let publishTimer = null;
       const runCatalogSearch = async (catalog) => {
         const controller = typeof AbortController === "function" ? new AbortController() : null;
         const controllers = (this.activeSearchControllers ||= new Set());
@@ -159,7 +172,7 @@ export function createSearchScreenMethods02() {
               type: catalog.type,
               skip: 0,
               skipStep: catalog.skipStep,
-              extraArgs: { search: query },
+              extraArgs: catalog.genreExtra ? { genre: catalog.genreExtra } : { search: query },
               supportsSkip: catalog.supportsSkip,
               signal: controller?.signal || null
             }),
@@ -179,9 +192,44 @@ export function createSearchScreenMethods02() {
         }
       };
 
+      // Genre pools and the ranked "Top Results" row are shared with the render
+      // layer through the screen object; upstream test harnesses stub internals,
+      // so every helper call here stays guarded.
+      const stashSearchExtras = () => {
+        if (typeof collectSearchSourceIssues === "function") {
+          this.searchSourceIssues = collectSearchSourceIssues(responses);
+        }
+        if (typeof buildMergedSearchRow !== "function") {
+          this.searchMergedRow = null;
+          return;
+        }
+        const pools = responses
+          .filter(({ result } = {}) => result?.status === "success" && result?.data?.items?.length)
+          .map(({ catalog, result }) => {
+            const rawItems = result?.data?.items || [];
+            const items = this.layoutPrefs?.hideUnreleasedContent ? filterReleasedItems(rawItems) : rawItems;
+            return {
+              type: catalog.type,
+              addonBaseUrl: catalog.addonBaseUrl,
+              addonId: catalog.addonId,
+              addonName: catalog.addonName,
+              genreMatch: Boolean(catalog.genreExtra),
+              items
+            };
+          });
+        this.searchMergedRow = buildMergedSearchRow(pools, {
+          query,
+          itemLimit,
+          title: t("search_top_results_title", {}, "Top Results")
+        });
+      };
+
       const buildRows = () =>
         responses
-          .filter(({ result } = {}) => result?.status === "success" && result?.data?.items?.length)
+          .filter(
+            ({ catalog, result } = {}) =>
+              !catalog?.genreExtra && result?.status === "success" && result?.data?.items?.length
+          )
           .map(({ catalog, result }) => {
             const rawItems = result?.data?.items || [];
             const items = this.layoutPrefs?.hideUnreleasedContent ? filterReleasedItems(rawItems) : rawItems;
@@ -210,14 +258,37 @@ export function createSearchScreenMethods02() {
           })
           .filter((row) => row.items.length);
 
-      const publishFirstResults = () => {
-        if (publishedFirstResults || token !== this.loadToken || typeof onFirstResults !== "function") {
+      const publishResults = () => {
+        if (publishTimer !== null) {
+          clearTimeout(publishTimer);
+          publishTimer = null;
+        }
+        if (token !== this.loadToken || typeof onRowsPublished !== "function") {
           return;
         }
         const rows = buildRows();
         if (!rows.length) return;
-        publishedFirstResults = true;
-        onFirstResults(rows);
+        // Republish when a row appears or any row gains items, not only when
+        // the row count changes: a catalog that returns late fills its row in.
+        const signature = `${rows.length}:${rows.reduce((total, row) => total + (row.items || []).length, 0)}`;
+        if (signature === publishedSignature) return;
+        publishedRowCount = rows.length;
+        publishedSignature = signature;
+        stashSearchExtras();
+        onRowsPublished(rows);
+      };
+
+      const schedulePublish = () => {
+        if (publishTimer !== null) return;
+        publishTimer = setTimeout(publishResults, SEARCH_ROW_PUBLISH_THROTTLE_MS);
+      };
+
+      const publishAfterCatalog = () => {
+        if (publishedRowCount === 0) {
+          publishResults();
+        } else {
+          schedulePublish();
+        }
       };
 
       const runWorker = async () => {
@@ -225,23 +296,47 @@ export function createSearchScreenMethods02() {
           const index = scheduleIndices[nextScheduleIndex];
           nextScheduleIndex += 1;
           if (typeof index !== "number") return;
-          responses[index] = await runCatalogSearch(searchableCatalogs[index]);
-          publishFirstResults();
+          responses[index] = await runCatalogSearch(allCatalogs[index]);
+          publishAfterCatalog();
         }
       };
-      const workerCount = Math.min(batchSize > 0 ? batchSize : searchableCatalogs.length, searchableCatalogs.length);
+      const workerCount = Math.min(batchSize > 0 ? batchSize : allCatalogs.length, allCatalogs.length);
       await Promise.all(Array.from({ length: workerCount }, () => runWorker()));
 
+      if (publishTimer !== null) {
+        clearTimeout(publishTimer);
+        publishTimer = null;
+      }
+      if (token === this.loadToken) {
+        stashSearchExtras();
+      }
       return buildRows();
+    },
+    renderSourceNotice() {
+      const issues = Array.isArray(this.searchSourceIssues) ? this.searchSourceIssues : [];
+      if (!issues.length) return "";
+      const names = issues.slice(0, 4).map((issue) => issue.name);
+      const more = issues.length > names.length ? "…" : "";
+      const label = t(
+        "search_sources_failed",
+        { count: issues.length },
+        `${issues.length} source${issues.length === 1 ? "" : "s"} didn't respond (${names.join(", ")}${more}). Results may be incomplete.`
+      );
+      return `<div class="search-results-subtitle search-source-notice">${escapeHtml(label)}</div>`;
     },
     renderRows() {
       if (!Array.isArray(this.rows) || !this.rows.length) {
         if (this.mode === "search") {
+          const notice = this.renderSourceNotice();
+          const subtitle = notice
+            ? t("search_no_results_partial_subtitle", {}, "The sources that responded found nothing for that search.")
+            : t("search_no_results_subtitle", {}, "Try searching with different keywords");
           return `
               <div class="search-empty-state search-empty-state-results">
                 <span class="search-empty-icon material-icons" aria-hidden="true">search</span>
                 <h2>${escapeHtml(t("search_no_results_title", {}, "No Results"))}</h2>
-                <p>${escapeHtml(t("search_no_results_subtitle", {}, "Try searching with different keywords"))}</p>
+                <p>${escapeHtml(subtitle)}</p>
+                ${notice}
               </div>
             `;
         }
@@ -261,15 +356,21 @@ export function createSearchScreenMethods02() {
           `;
       }
 
-      return this.rows
-        .map((row, rowIndex) => {
-          const rowKey = row.stateKey || buildRowStateKey(row, rowIndex);
-          const seeAllLabel = t("action_see_all", {}, "See All");
-          const seeAllArrowClass = I18n.isRtl() ? " is-rtl" : "";
-          const seeAllItems = Array.isArray(row.initialItems) ? row.initialItems : row.items || [];
-          const hasEnoughForSeeAll = seeAllItems.length >= 15;
-          return `
-          <section class="search-results-row" data-row-key="${escapeHtml(rowKey)}">
+      const rowsHtml = this.rows.map((row, rowIndex) => renderRowHtml(this, row, rowIndex)).join("");
+      return this.mode === "search" ? rowsHtml + this.renderSourceNotice() : rowsHtml;
+    },
+    renderRow(row = {}, rowIndex = 0) {
+      return renderRowHtml(this, row, rowIndex);
+    }
+  };
+  function renderRowHtml(screen, row = {}, rowIndex = 0) {
+    const rowKey = row.stateKey || buildRowStateKey(row, rowIndex);
+    const seeAllLabel = t("action_see_all", {}, "See All");
+    const seeAllArrowClass = I18n.isRtl() ? " is-rtl" : "";
+    const seeAllItems = Array.isArray(row.initialItems) ? row.initialItems : row.items || [];
+    const hasEnoughForSeeAll = seeAllItems.length >= 15;
+    return `
+          <section class="search-results-row" data-row-key="${escapeHtml(rowKey)}" data-results-query="${escapeHtml(screen.resultsQuery || "")}">
             <h3 class="search-results-title" dir="${contentTextDirection(row.title)}">${escapeHtml(row.title || "")}</h3>
             ${row.subtitle ? `<div class="search-results-subtitle" dir="${contentTextDirection(row.subtitle)}">${escapeHtml(row.subtitle)}</div>` : ""}
             <div class="search-results-track">
@@ -291,7 +392,13 @@ export function createSearchScreenMethods02() {
                          data-row-key="${escapeHtml(rowKey)}">
                   <div class="search-result-poster-wrap">
                     ${item.poster ? `<img class="search-result-poster" ${posterFallbackAttributes(item)} src="${escapeHtml(item.poster)}" alt="" loading="lazy" decoding="async" />` : `<div class="search-result-poster placeholder"></div>`}
-                    ${isTitleItemWatched(item, this.watchedTitleIds) ? renderTitleWatchedBadge() : ""}
+                    ${
+                      typeof renderTitleStatusBadge === "function"
+                        ? renderTitleStatusBadge(item, screen.watchedTitleIds)
+                        : isTitleItemWatched(item, screen.watchedTitleIds)
+                          ? renderTitleWatchedBadge()
+                          : ""
+                    }
                   </div>
                   <div class="search-result-name" dir="${contentTextDirection(item.name || "Untitled")}">${escapeHtml(item.name || "Untitled")}</div>
                   <div class="search-result-date">${escapeHtml(formatReleaseYear(item))}</div>
@@ -323,8 +430,5 @@ export function createSearchScreenMethods02() {
             </div>
           </section>
         `;
-        })
-        .join("");
-    }
-  };
+  }
 }

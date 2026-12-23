@@ -45,7 +45,7 @@ const subtitleService = require("../services/tizen/runtime/tx3g-subtitle-service
 
 function invokeService(url) {
   return new Promise((resolve) => {
-    const request = { method: "GET", url };
+    const request = { method: "GET", url, socket: { remoteAddress: "127.0.0.1" } };
     const response = {
       statusCode: 0,
       headers: null,
@@ -408,11 +408,55 @@ test("Tizen keeps an active HTML subtitle window when a later extractor request 
     });
     const applied = await context.loadWebOsEmbeddedTextSubtitleWindow(10);
     assert.equal(applied, false);
-    assert.deepEqual(calls, [{ mode: "native" }]);
+    assert.equal(context.webOsEmbeddedTextSubtitleUsingHtml, true);
+    assert.deepEqual(calls, [{ mode: "html" }]);
   } finally {
     localMediaEmbeddedSubtitleRepository.getWindow = previousGetWindow;
     PlayerController.setAvPlaySubtitleTrack = previousSetTrack;
     PlayerController.applyAvPlaySubtitleRenderMode = previousApplyMode;
     console.warn = previousWarn;
   }
+});
+
+test("embedded subtitle timeline supports PGS bitmap references from Matroska Cues", () => {
+  const bitmap = require("../services/webos/src/bitmapSubtitles.js");
+  const metadata = {
+    timecodeScaleNs: 1000000,
+    tracks: [
+      { number: 2, type: 0x11, codecId: "S_TEXT/UTF8", language: "eng", name: "English" },
+      { number: 3, type: 0x11, codecId: "S_HDMV/PGS", language: "eng", name: "English PGS" }
+    ],
+    cues: [
+      { timeMs: 1000, track: 3, clusterPosition: 1, relativePosition: 0, durationTicks: null },
+      { timeMs: 3000, track: 3, clusterPosition: 2, relativePosition: 0, durationTicks: null },
+      { timeMs: 6000, track: 3, clusterPosition: 3, relativePosition: 0, durationTicks: null },
+      { timeMs: 8000, track: 3, clusterPosition: 4, relativePosition: 0, durationTicks: null }
+    ]
+  };
+  const track = bitmap._test.selectTimelineTextTrack(metadata, 3, -1);
+  assert.equal(track.number, 3);
+  const payload = bitmap._test.buildTextSubtitleTimelinePayload(metadata, track);
+  assert.equal(payload.cueCount, 2);
+  assert.deepEqual(payload.cues, [
+    { startMs: 1000, durationMs: 2000 },
+    { startMs: 6000, durationMs: 2000 }
+  ]);
+  assert.equal(payload.codecId, "S_HDMV/PGS");
+
+  const explicit = bitmap._test.buildPgsTimelineCues([
+    { startMs: 1000, durationMs: 1000 },
+    { startMs: 2500, durationMs: 1200 }
+  ]);
+  assert.deepEqual(explicit, [
+    { startMs: 1000, durationMs: 1000 },
+    { startMs: 2500, durationMs: 1200 }
+  ]);
+  const vobsub = bitmap._test.buildDefaultBitmapTimelineCues([
+    { startMs: 1000, durationMs: null },
+    { startMs: 9000, durationMs: null }
+  ]);
+  assert.deepEqual(vobsub, [
+    { startMs: 1000, durationMs: 4000 },
+    { startMs: 9000, durationMs: 2000 }
+  ]);
 });

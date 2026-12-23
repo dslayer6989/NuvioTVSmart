@@ -25,6 +25,9 @@ export const MODERN_HOME_CONSTANTS = {
   smartTvLazyHydrationDebounceMs: 240,
   springScrollStiffness: 180,
   springScrollDampingRatio: 0.95,
+  // Constrained TVs keep the focus and camera tween short enough to stay
+  // inside the frame budget that used to make them snap (#2089, #2271).
+  constrainedScrollDurationMs: 90,
   rowFocusInset: 40,
   trackEdgePadding: 104,
   verticalFastScrollVelocityPxPerSec: 6400,

@@ -1,14 +1,26 @@
 /* eslint-disable no-unused-vars */
 import * as internals from "./playerScreenContext.js";
+import { VegaTorrentService } from "../../../core/p2p/vegaTorrentService.js";
 import { toCurrentCncVerseHlsUrl } from "./legacyCncVerseHlsUrl.js";
 
-const TIZEN_AVPLAY_CONNECTION_RETRY_MAX_ATTEMPTS = 2;
-const TIZEN_AVPLAY_CONNECTION_RETRY_DELAY_MS = 1500;
+// Android TV lets Media3 DefaultLoadErrorHandlingPolicy(6) retry 6 times with
+// 1s..5s backoff, then runs attemptAutoRetry (2 x 1.5s) before failing. Samsung
+// AVPlay tears down the native session on the first transport error without
+// loader retries, so each retry reopens it on that bounded schedule.
+const TIZEN_AVPLAY_CONNECTION_RETRY_DELAYS_MS = [1000, 2000, 3000, 4000, 5000, 5000, 1500, 1500];
+const TIZEN_AVPLAY_CONNECTION_RETRY_MAX_ATTEMPTS = TIZEN_AVPLAY_CONNECTION_RETRY_DELAYS_MS.length;
 const TIZEN_AVPLAY_CONNECTION_RETRY_STABLE_RESET_DELAY_MS = 5000;
+// A healthy direct AVPlay session does not rebuffer repeatedly. Three stalls
+// inside this window on the same validated URL mean the native session is in
+// a drain/refill loop and needs the local proxy transport instead of another
+// direct reopen.
+const TIZEN_AVPLAY_REBUFFER_LOOP_WINDOW_MS = 180000;
+const TIZEN_AVPLAY_REBUFFER_LOOP_MIN_STALLS = 3;
 
 export function createPlayerScreenMethods36() {
   const {
     PlayerController,
+    Environment,
     requestWebOsCompanionService,
     STARTUP_PLAYBACK_ADVANCE_EPSILON_SECONDS,
     PLAYBACK_ENGINE_VALIDATION_WINDOW_MS,
@@ -192,12 +204,51 @@ export function createPlayerScreenMethods36() {
       }
       const stalledPlaybackUrl = String(this.activePlaybackUrl || "").trim();
       const currentEngine = String(PlayerController.playbackEngine || "").trim();
+      if (!stalledPlaybackUrl || !currentEngine || currentEngine === "none") {
+        return false;
+      }
       if (
-        !stalledPlaybackUrl ||
-        !currentEngine ||
-        currentEngine === "none" ||
-        Number(this.postValidationSameEngineRecoveryAttempts || 0) >= POST_VALIDATION_SAME_ENGINE_RECOVERY_MAX_ATTEMPTS
+        Environment?.isTizen?.() &&
+        currentEngine === "tizen-avplay" &&
+        PlayerController.isLivePlaybackItemType?.() !== true &&
+        this.retryTizenAvPlayThroughLocalProxy?.({
+          allowAfterFirstFrame: true,
+          reason: "validated-stall"
+        })
       ) {
+        return true;
+      }
+      if (Environment?.isTizen?.() && currentEngine !== "tizen-avplay" && PlayerController.isLivePlaybackItemType?.() !== true) {
+        // hls.js cannot recover from some mid-playback stalls (for example a
+        // forward seek on Tizen); AVPlay plays the same HLS source natively.
+        const avplayEngine =
+          typeof PlayerController.getPlatformAvplayEngineName === "function"
+            ? PlayerController.getPlatformAvplayEngineName()
+            : "tizen-avplay";
+        const targetEngine =
+          currentEngine !== avplayEngine && typeof PlayerController.getAlternativePlaybackEngine === "function"
+            ? PlayerController.getAlternativePlaybackEngine(stalledPlaybackUrl)
+            : null;
+        if (targetEngine) {
+          const sourceCandidate = this.getStreamCandidateByUrl(stalledPlaybackUrl) || this.getCurrentStreamCandidate();
+          console.warn("Playback stalled after engine validation; switching player engine", {
+            url: stalledPlaybackUrl,
+            from: currentEngine,
+            to: targetEngine
+          });
+          this.armPostValidationRecoveryValidation();
+          void this.playStreamByUrl(stalledPlaybackUrl, {
+            preservePanel: true,
+            preservePlaybackState: true,
+            resetSilentAudioState: false,
+            preservePlaybackRecoveryState: true,
+            forceEngine: targetEngine,
+            sourceCandidate
+          });
+          return true;
+        }
+      }
+      if (Number(this.postValidationSameEngineRecoveryAttempts || 0) >= POST_VALIDATION_SAME_ENGINE_RECOVERY_MAX_ATTEMPTS) {
         return false;
       }
 
@@ -224,7 +275,7 @@ export function createPlayerScreenMethods36() {
     // server (e.g. an add-on proxy) sends lowercase Content-Range and the MP4
     // index is at the end. The local proxy rewrites the response headers, so
     // a direct AVPlay start that gets stuck is retried through it once.
-    canRetryTizenAvPlayThroughLocalProxy() {
+    canRetryTizenAvPlayThroughLocalProxy({ allowAfterFirstFrame = false } = {}) {
       const url = String(this.activePlaybackUrl || "").trim();
       const route = PlayerController.lastTizenAvPlayRoute;
       return Boolean(
@@ -232,28 +283,74 @@ export function createPlayerScreenMethods36() {
         route?.url === url &&
         !route.viaLocalProxy &&
         /^https?:\/\//i.test(url) &&
-        !this.hasPresentedPlaybackFrame &&
+        (allowAfterFirstFrame || !this.hasPresentedPlaybackFrame) &&
         !this.currentEngineFsStream &&
         this.tizenLocalProxyRequiredUrl !== url
       );
     },
-    retryTizenAvPlayThroughLocalProxy() {
-      if (!this.canRetryTizenAvPlayThroughLocalProxy()) {
+    maybeRecoverTizenAvPlayRebufferLoop() {
+      if (
+        !Environment?.isTizen?.() ||
+        !this.hasPresentedPlaybackFrame ||
+        this.paused ||
+        this.seekLoading ||
+        this.bufferingActive ||
+        this.currentEngineFsStream ||
+        String(PlayerController.playbackEngine || "").trim() !== "tizen-avplay" ||
+        PlayerController.isLivePlaybackItemType?.() === true ||
+        !this.isPlaybackEngineValidated() ||
+        !this.canRetryTizenAvPlayThroughLocalProxy({ allowAfterFirstFrame: true })
+      ) {
         return false;
       }
       const retryUrl = String(this.activePlaybackUrl || "").trim();
+      const now = Date.now();
+      if (this.tizenAvPlayRebufferLoopUrl !== retryUrl) {
+        this.tizenAvPlayRebufferLoopUrl = retryUrl;
+        this.tizenAvPlayRebufferLoopAt = [];
+      }
+      const recentStalls = (Array.isArray(this.tizenAvPlayRebufferLoopAt) ? this.tizenAvPlayRebufferLoopAt : []).filter(
+        (stalledAt) => now - Number(stalledAt || 0) <= TIZEN_AVPLAY_REBUFFER_LOOP_WINDOW_MS
+      );
+      recentStalls.push(now);
+      this.tizenAvPlayRebufferLoopAt = recentStalls;
+      if (recentStalls.length < TIZEN_AVPLAY_REBUFFER_LOOP_MIN_STALLS) {
+        return false;
+      }
+      return this.retryTizenAvPlayThroughLocalProxy({
+        allowAfterFirstFrame: true,
+        reason: "rebuffer-loop"
+      });
+    },
+    retryTizenAvPlayThroughLocalProxy({ allowAfterFirstFrame = false, reason = "startup" } = {}) {
+      if (!this.canRetryTizenAvPlayThroughLocalProxy({ allowAfterFirstFrame })) {
+        return false;
+      }
+      const retryUrl = String(this.activePlaybackUrl || "").trim();
+      const preservePresentedPlayback = Boolean(allowAfterFirstFrame && this.hasPresentedPlaybackFrame);
       this.tizenLocalProxyRequiredUrl = retryUrl;
+      this.tizenAvPlayRebufferLoopAt = [];
       this.lastPlaybackErrorAt = 0;
       this.loadingVisible = true;
       this.paused = false;
       this.sourcesError = null;
       this.updateLoadingVisibility();
-      console.warn("Tizen AVPlay could not start the source directly; retrying through the local proxy", {
-        url: retryUrl
-      });
+      console.warn(
+        preservePresentedPlayback
+          ? "Tizen AVPlay direct playback stalled repeatedly; retrying through the local proxy"
+          : "Tizen AVPlay could not start the source directly; retrying through the local proxy",
+        {
+          url: retryUrl,
+          reason
+        }
+      );
+      if (preservePresentedPlayback) {
+        this.armPostValidationRecoveryValidation?.();
+      }
       void this.playStreamByUrl(retryUrl, {
         preservePanel: true,
         preservePlaybackState: true,
+        preservePlaybackRecoveryState: preservePresentedPlayback,
         resetSilentAudioState: false,
         preservePendingRestore: Boolean(this.pendingPlaybackRestore),
         forceEngine: PlayerController.getPlatformAvplayEngineName(),
@@ -261,10 +358,12 @@ export function createPlayerScreenMethods36() {
       });
       return true;
     },
-    scheduleTizenAvPlayConnectionErrorRetry() {
+    scheduleTizenAvPlayConnectionErrorRetry({ engine = "" } = {}) {
       this.cancelTizenAvPlayConnectionRetryBudgetReset();
       const retryUrl = String(this.activePlaybackUrl || "").trim();
-      const currentEngine = String(PlayerController.playbackEngine || "").trim();
+      const liveEngine = String(PlayerController.playbackEngine || "").trim();
+      const requestedEngine = String(engine || "").trim();
+      const currentEngine = liveEngine && liveEngine !== "none" ? liveEngine : requestedEngine;
       const currentAttempt = Number(this.tizenAvPlayConnectionRetryAttempts || 0);
       if (this.tizenAvPlayConnectionRetryTimer) {
         return true;
@@ -280,7 +379,19 @@ export function createPlayerScreenMethods36() {
       }
 
       const sourceCandidate = this.getStreamCandidateByUrl(retryUrl) || this.getCurrentStreamCandidate();
+      // Samsung can reset the native clock to zero during the retry delay or after onPrepareError.
+      const livePositionSeconds = Number(this.getPlaybackCurrentSeconds?.() || 0);
+      const pendingRestoreSeconds = Number(this.pendingPlaybackRestore?.timeSeconds || 0);
+      const recoveryPositionSeconds =
+        Number.isFinite(livePositionSeconds) && livePositionSeconds > 0
+          ? livePositionSeconds
+          : Number.isFinite(pendingRestoreSeconds) && pendingRestoreSeconds > 0
+            ? pendingRestoreSeconds
+            : 0;
       const attempt = currentAttempt + 1;
+      const retryDelayMs =
+        TIZEN_AVPLAY_CONNECTION_RETRY_DELAYS_MS[currentAttempt] ??
+        TIZEN_AVPLAY_CONNECTION_RETRY_DELAYS_MS[TIZEN_AVPLAY_CONNECTION_RETRY_DELAYS_MS.length - 1];
       this.tizenAvPlayConnectionRetryAttempts = attempt;
       this.armPostValidationRecoveryValidation();
       this.clearPlaybackStallGuard();
@@ -294,15 +405,17 @@ export function createPlayerScreenMethods36() {
       console.warn("Tizen AVPlay connection failed; retrying the same stream", {
         engine: currentEngine,
         attempt,
-        limit: TIZEN_AVPLAY_CONNECTION_RETRY_MAX_ATTEMPTS
+        limit: TIZEN_AVPLAY_CONNECTION_RETRY_MAX_ATTEMPTS,
+        delayMs: retryDelayMs
       });
       this.tizenAvPlayConnectionRetryTimer = setTimeout(() => {
         this.tizenAvPlayConnectionRetryTimer = null;
+        const activeEngine = String(PlayerController.playbackEngine || "").trim();
         if (
           !this.isActiveMountToken(mountToken) ||
           String(this.activePlaybackUrl || "").trim() !== retryUrl ||
           this.currentEngineFsStream ||
-          String(PlayerController.playbackEngine || "").trim() !== currentEngine
+          (activeEngine && activeEngine !== "none" && activeEngine !== currentEngine)
         ) {
           return;
         }
@@ -312,11 +425,12 @@ export function createPlayerScreenMethods36() {
           resetSilentAudioState: false,
           preservePlaybackRecoveryState: true,
           preserveTizenAvPlayConnectionRetryState: true,
+          recoveryPositionSeconds,
           forceEngine: currentEngine,
           sourceCandidate,
           mountToken
         });
-      }, TIZEN_AVPLAY_CONNECTION_RETRY_DELAY_MS);
+      }, retryDelayMs);
       return true;
     },
     scheduleTizenAvPlayConnectionRetryBudgetReset() {
@@ -360,7 +474,8 @@ export function createPlayerScreenMethods36() {
     },
     markPlaybackProgress() {
       const currentSeconds = this.getPlaybackCurrentSeconds();
-      const bufferingBaselineSeconds = Number(this.bufferingSpinnerBaselineSeconds);
+      const rawBufferingBaseline = this.bufferingSpinnerBaselineSeconds;
+      const bufferingBaselineSeconds = rawBufferingBaseline == null ? NaN : Number(rawBufferingBaseline);
       const bufferingRecovered =
         this.bufferingActive &&
         Number.isFinite(currentSeconds) &&
@@ -415,6 +530,9 @@ export function createPlayerScreenMethods36() {
       }
     },
     async fetchCurrentEngineFsStats({ timeoutMs = 3500 } = {}) {
+      if (VegaTorrentService.isAvailable()) {
+        return this.currentEngineFsStream ? VegaTorrentService.stats().catch(() => null) : null;
+      }
       const statsUrl = this.getCurrentEngineFsStatsUrl();
       if (!statsUrl) {
         return null;

@@ -6,6 +6,11 @@ export function createPlayerControllerMethods16() {
 
   return {
     setWebOsEmbeddedSubtitleTrack(trackIndex, selectedTrackIndex = trackIndex) {
+      if (this.video?.loadNativeSource) {
+        // Vega never draws embedded subtitles itself; only the choice is kept.
+        this.selectedWebOsEmbeddedSubtitleTrackIndex = Number(trackIndex) < 0 ? -1 : Number(selectedTrackIndex);
+        return true;
+      }
       if (!Platform.isWebOS() || !this.video || !this.isUsingNativePlayback()) {
         return false;
       }
@@ -212,7 +217,7 @@ export function createPlayerControllerMethods16() {
         const positionMs = Math.floor(this.getCurrentTimeSeconds() * 1000);
         // Android keeps an unknown-duration playback in progress. Do not turn
         // the current live position into a synthetic finite duration here.
-        this.flushProgress(positionMs, durationMs, false, context);
+        this.flushProgress(positionMs, durationMs, false, context, { naturalEnd: true });
       });
 
       this.video.addEventListener("error", (e) => {
@@ -232,6 +237,21 @@ export function createPlayerControllerMethods16() {
         });
       });
 
+      const resumeAvPlayProgressSavingIfNeeded = () => {
+        if (
+          this.isUsingAvPlay?.() &&
+          this.playbackSessionActive &&
+          this.isPlaying &&
+          this.avplayReady &&
+          !this.avplayEnded &&
+          !this.avplaySeekInFlight &&
+          !this.startupAudioGateActive &&
+          this.progressSaveTimer == null
+        ) {
+          this.startProgressSaving();
+        }
+      };
+
       const syncNativeMediaId = (event) => {
         this.syncNativeMediaId();
         if (event?.type === "loadedmetadata" || event?.type === "canplay" || event?.type === "playing") {
@@ -242,6 +262,11 @@ export function createPlayerControllerMethods16() {
         }
         if (event?.type === "playing" && this.playbackSessionActive && this.isPlaying) {
           this.startProgressSaving();
+        } else if (event?.type === "canplay") {
+          // Tizen AVPlay emits "waiting" on seek/rebuffering (stopping the
+          // periodic checkpoint timer) and resumes with "seeked"/"canplay"
+          // without a follow-up "playing" event.
+          resumeAvPlayProgressSavingIfNeeded();
         }
       };
       this.video.addEventListener("loadedmetadata", syncNativeMediaId);
@@ -257,8 +282,10 @@ export function createPlayerControllerMethods16() {
       ["playing", "timeupdate", "pause", "ended", "emptied"].forEach((eventName) => {
         this.video.addEventListener(eventName, () => this.clearHlsBufferStallWarning());
       });
+      this.video.addEventListener("timeupdate", resumeAvPlayProgressSavingIfNeeded);
       this.video.addEventListener("seeked", () => {
         this.reapplyWebOsPlaybackRate().catch(() => {});
+        resumeAvPlayProgressSavingIfNeeded();
       });
       this.video.addEventListener("emptied", () => {
         this.resetNativeMediaState();

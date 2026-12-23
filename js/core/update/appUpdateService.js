@@ -56,6 +56,58 @@ function releaseTag(release) {
   return String(release?.tag_name || release?.name || "").trim();
 }
 
+// The release's webOS package, only when GitHub lists a checksum for it.
+export function parseWebosPackage(release, tag) {
+  const rawTag = String(tag || "").trim();
+  const names = new Set([`NuvioTV-webOS-${normalizeAppVersion(tag)}.ipk`]);
+  // Release tags are usually bare (1.5.4), but accept a v-prefixed tag too:
+  // the release workflow names the asset from the tag as published.
+  if (rawTag) {
+    names.add(`NuvioTV-webOS-${rawTag}.ipk`);
+  }
+  const assets = Array.isArray(release?.assets) ? release.assets : [];
+  const asset = assets.find((item) => names.has(item?.name));
+  const url = String(asset?.browser_download_url || "");
+  const digest = String(asset?.digest || "").match(/^sha256:([0-9a-f]{64})$/i);
+  if (!digest || !/^https:\/\/github\.com\/NuvioMedia\//i.test(url)) {
+    return null;
+  }
+  return { url, sha256: digest[1].toLowerCase() };
+}
+
+// The release's unsigned Tizen WGT: Tizen self-update reads its files with
+// HTTP Range requests and checks each one against the update.json inside it.
+export function parseTizenPackage(release, tag) {
+  const names = new Set([
+    `NuvioTV-Tizen-${normalizeAppVersion(tag)}.wgt`,
+    `NuvioTV-Tizen-${String(tag || "").trim()}.wgt`
+  ]);
+  const assets = Array.isArray(release?.assets) ? release.assets : [];
+  const asset = assets.find((item) => names.has(item?.name));
+  if (!asset || !/^v?\d+\.\d+\.\d+$/i.test(tag)) return null;
+  const base = "https://github.com/NuvioMedia/NuvioTVSmart/releases/download/" + tag + "/";
+  function verifiedAsset(item, limit) {
+    const size = Number(item?.size);
+    const digest = /^sha256:([a-f0-9]{64})$/i.exec(item?.digest || "");
+    if (
+      !digest ||
+      !Number.isSafeInteger(size) ||
+      size <= 0 ||
+      size > limit ||
+      item.browser_download_url !== base + item.name
+    )
+      return null;
+    return { url: item.browser_download_url, size, sha256: digest[1].toLowerCase() };
+  }
+  const wgt = verifiedAsset(asset, 64 * 1024 * 1024);
+  if (!wgt) return null;
+  const manifest = verifiedAsset(
+    assets.find((item) => item.name === asset.name + ".json"),
+    256 * 1024
+  );
+  return { ...wgt, manifest };
+}
+
 export function parseLatestRelease(release) {
   if (!release || release.draft || release.prerelease) {
     return null;
@@ -70,7 +122,9 @@ export function parseLatestRelease(release) {
     tag,
     title: String(release.name || tag).trim() || tag,
     notes: String(release.body || "").trim(),
-    releaseUrl: String(release.html_url || "").trim() || null
+    releaseUrl: String(release.html_url || "").trim() || null,
+    webosPackage: parseWebosPackage(release, tag),
+    tizenPackage: parseTizenPackage(release, tag)
   };
 }
 
@@ -125,8 +179,25 @@ export async function getLatestReleaseInfo({
   }
 }
 
+// Only advertise a sideload update once the matching device package is public.
+export function hasVegaPackage(release) {
+  const tag = releaseTag(release);
+  if (!/^v?\d+\.\d+\.\d+$/.test(tag) || !Array.isArray(release.assets)) return false;
+  const name = "NuvioTV-Vega-armv7-" + tag + ".vpkg";
+  const url = "https://github.com/NuvioMedia/NuvioTVSmart/releases/download/" + tag + "/" + name;
+  return release.assets.some(
+    (asset) =>
+      asset?.name === name &&
+      asset.browser_download_url === url &&
+      asset.state === "uploaded" &&
+      asset.size > 0 &&
+      /^sha256:[a-f0-9]{64}$/i.test(asset.digest)
+  );
+}
+
 export async function getLatestAppUpdate({
   currentVersion,
+  platform = globalThis.__NUVIO_PLATFORM__,
   fetchImpl = globalThis.fetch,
   timeoutMs = DEFAULT_TIMEOUT_MS
 } = {}) {
@@ -151,9 +222,15 @@ export async function getLatestAppUpdate({
         throw error;
       }
 
-      const release = parseLatestRelease(await response.json());
+      const payload = await response.json();
+      if (platform === "vega" && !hasVegaPackage(payload)) return null;
+      const release = parseLatestRelease(payload);
       if (!release || !isRemoteAppVersionNewer(release.tag, currentVersion)) {
         return null;
+      }
+      if (platform === "vega") {
+        release.vegaPackage = globalThis.__NUVIO_VEGA_UPDATE__?.packageFor(payload) || null;
+        release.assetSizeBytes = release.vegaPackage?.size || 0;
       }
       return release;
     },
@@ -168,6 +245,7 @@ function isRetryableUpdateCheckError(error) {
 
 export async function getLatestAppUpdateWithRetry({
   currentVersion,
+  platform = globalThis.__NUVIO_PLATFORM__,
   fetchImpl = globalThis.fetch,
   timeoutMs = DEFAULT_TIMEOUT_MS,
   retryDelayMs = DEFAULT_RETRY_DELAY_MS,
@@ -178,7 +256,7 @@ export async function getLatestAppUpdateWithRetry({
 
   for (let attempt = 1; attempt <= attempts; attempt += 1) {
     try {
-      return await getLatestAppUpdate({ currentVersion, fetchImpl, timeoutMs });
+      return await getLatestAppUpdate({ currentVersion, platform, fetchImpl, timeoutMs });
     } catch (error) {
       lastError = error;
       if (attempt >= attempts || !isRetryableUpdateCheckError(error)) {

@@ -1,3 +1,4 @@
+import { requestAppExit } from "../../navigation/appExit.js";
 import { MediaServerRepository } from "../../../data/mediaserver/mediaServerRepository.js";
 /* eslint-disable no-unused-vars */
 import * as internals from "./libraryScreen.js";
@@ -41,6 +42,7 @@ export function createLibraryScreenMethods07() {
         action === "gotoLiveTv" ||
         action === "gotoDiscover" ||
         action === "gotoLibrary" ||
+        action === "gotoCalendar" ||
         action === "gotoPlugin" ||
         action === "gotoSettings" ||
         action === "gotoAccount"
@@ -106,6 +108,7 @@ export function createLibraryScreenMethods07() {
       if (action === "selectPickerOption") {
         const picker = String(node.dataset.picker || "");
         const index = Number(node.dataset.optionIndex || 0);
+        const previousSortKey = this.controller.getState().selectedSortKey;
         this.pendingPickerRestore = picker || null;
         this.focusZone = "content";
         this.partialContentRefresh = {
@@ -119,10 +122,14 @@ export function createLibraryScreenMethods07() {
         };
         this.controller.selectOpenPickerOption();
         this.closePickerMenuInDom(picker);
-        if (picker === "sort") {
-          requestAnimationFrame(() => {
-            this.container?.querySelector(".home-main")?.scrollTo?.({ top: 0, left: 0, behavior: "auto" });
-          });
+        if (picker === "sort" && this.controller.getState().selectedSortKey !== previousSortKey) {
+          // Android's sort change scrolls the grid back to the start and moves
+          // focus to the first poster, so Left/Right keep browsing the grid.
+          this.container?.querySelector(".home-main")?.scrollTo?.({ top: 0, left: 0, behavior: "auto" });
+          const firstPoster = this.container?.querySelector(".library-grid-card.focusable");
+          if (firstPoster) {
+            this.setFocusedNode(firstPoster);
+          }
         }
         return;
       }
@@ -208,7 +215,7 @@ export function createLibraryScreenMethods07() {
           return;
         }
         if (this.focusZone === "sidebar") {
-          Platform.exitApp();
+          requestAppExit();
         } else {
           await this.focusSidebarNode();
         }
@@ -264,6 +271,10 @@ export function createLibraryScreenMethods07() {
       }
 
       if (!sidebarLocked && this.handleSidebarVerticalNavigation(event, current)) {
+        return;
+      }
+
+      if (!sidebarLocked && this.handleViewModeRowNavigation(event, current)) {
         return;
       }
 

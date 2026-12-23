@@ -12,12 +12,14 @@ import {
 import { Platform } from "../../platform/index.js";
 import { TizenPlaybackProxy } from "../../platform/tizen/tizenPlaybackProxy.js";
 import { WebOsPlaybackProxy } from "../../platform/webos/webosPlaybackProxy.js";
+import { WebOsPlaybackBuffer } from "../../platform/webos/webosPlaybackBuffer.js";
 import { WatchProgressSyncService } from "../profile/watchProgressSyncService.js";
 import { nativeVideoEngine } from "./engines/nativeVideoEngine.js";
 import { hlsJsEngine } from "./engines/hlsJsEngine.js";
 import { dashJsEngine } from "./engines/dashJsEngine.js";
 import { resolvePlatformAvplayEngine } from "./engines/platformAvplayEngine.js";
 import { isTerminalHlsHttpStatus } from "./hlsNetworkErrorPolicy.js";
+import { normalizeHttpHeaderEntries } from "./httpHeaderValidation.js";
 import { isShortPlaceholderDuration } from "./naturalPlaybackCompletion.js";
 import { detectWebOsAudioCapabilities } from "../../platform/webos/webosAudioCapabilities.js";
 import { WebOsLunaService } from "../../platform/webos/webosLunaService.js";
@@ -81,12 +83,14 @@ export {
   Platform,
   TizenPlaybackProxy,
   WebOsPlaybackProxy,
+  WebOsPlaybackBuffer,
   WatchProgressSyncService,
   nativeVideoEngine,
   hlsJsEngine,
   dashJsEngine,
   resolvePlatformAvplayEngine,
   isTerminalHlsHttpStatus,
+  normalizeHttpHeaderEntries,
   isShortPlaceholderDuration,
   detectWebOsAudioCapabilities,
   WebOsLunaService,
@@ -125,7 +129,9 @@ export {
   resolveWebOsSubtitleFontSizeLevel
 };
 const MIN_PROGRESS_SYNC_DURATION_MS = 1000;
-const WATCH_PROGRESS_SAVE_INTERVAL_MS = 90_000;
+// Android saves every 90 s, but its exit push survives the app stopping. A TV
+// switched off cuts the network first, so checkpoint and push every 60 s.
+const WATCH_PROGRESS_SAVE_INTERVAL_MS = 60_000;
 const WATCH_PROGRESS_SAVE_THRESHOLD_MS = 5_000;
 const WEBOS_AUDIO_TRACK_SELECTION_TIMEOUT_MS = 4000;
 const AVPLAY_BUFFER_FOR_PLAY_SECONDS = 5;
@@ -313,6 +319,7 @@ export const PlayerController = {
   appliedAvPlayExternalSubtitleDelayKey: "",
   avplayTickTimer: null,
   avplayReady: false,
+  avplayPlaybackStarted: false,
   avplayEnded: false,
   avplayCurrentTimeMs: 0,
   avplayDurationMs: 0,
@@ -334,9 +341,11 @@ export const PlayerController = {
   lastHlsErrorDiagnostic: null,
   hlsBufferStallWarningTimer: null,
   currentPlaybackUrl: "",
+  webOsPlaybackBufferSessionId: "",
   currentPlaybackHeaders: {},
   currentPlaybackMediaSourceType: null,
   currentClearKeys: null,
+  clearKeyAudioDisabled: false,
   preparedClearKeySet: null,
   clearKeySession: null,
   clearKeyPlaybackUrl: "",

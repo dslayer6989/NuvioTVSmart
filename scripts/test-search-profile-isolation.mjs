@@ -35,6 +35,7 @@ async function setup(platform = "browser") {
     HomeScreen: emptyScreen,
     MetaDetailsScreen: emptyScreen,
     ProfileSelectionScreen: emptyScreen,
+    createPlayerRoute: () => emptyScreen,
     Platform: {
       isBrowser: () => platform === "browser",
       isTizen: () => platform === "tizen",
@@ -116,6 +117,25 @@ async function setup(platform = "browser") {
               export const PluginStore = { clearProfile() {} };
               export const HomeCatalogSettingsSyncService = { clearProfile() {} };
               export const cancelProfileSettingsCloudSync = () => {};
+              const profileStores = {};
+              export const createProfileScopedStore = ({ key, normalize = (value) => value }) => {
+                const bucket = () => profileStores[key] || (profileStores[key] = {});
+                const read = (profileId) => normalize(bucket()[String(profileId)] || {});
+                const write = (profileId, value) => {
+                  bucket()[String(profileId)] = value;
+                  return value;
+                };
+                return {
+                  get: () => read("1"),
+                  getForProfile: (profileId) => read(profileId),
+                  set: (partial) => write("1", { ...read("1"), ...partial }),
+                  setForProfile: (profileId, partial) =>
+                    write(profileId, { ...read(profileId), ...partial }),
+                  replaceForProfile: (profileId, value) => write(profileId, value),
+                  subscribe: () => () => {},
+                  clearProfile: (profileId) => delete bucket()[String(profileId)]
+                };
+              };
             `,
               loader: "js"
             })

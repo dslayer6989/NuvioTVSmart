@@ -11,8 +11,8 @@ import { QrCodeGenerator } from "../../../core/qr/qrCodeGenerator.js";
 import { ExperienceModeStore } from "../../../data/local/experienceModeStore.js";
 import { I18n } from "../../../i18n/index.js";
 
-function t(key, fallback) {
-  return I18n.t(key, {}, { fallback });
+function t(key, fallback, params = {}) {
+  return I18n.t(key, params, { fallback });
 }
 
 function clamp(value, min, max) {
@@ -76,19 +76,25 @@ export const PluginScreen = {
 
   buildSyncStatusText() {
     if (this.syncing) {
-      return "Syncing addons...";
+      return t("addon_sync_in_progress", "Syncing addons...");
     }
     if (!this.model?.authenticated) {
-      return "Sign in on your phone to link addons.";
+      return t("addon_sync_sign_in", "Sign in on your phone to link addons.");
     }
     const status = this.model?.syncStatus || {};
     if (status.state === "error") {
-      return "Couldn't reach the addon service. Check the TV internet connection and try Refresh.";
+      return t(
+        "addon_sync_unreachable",
+        "Couldn't reach the addon service. Check the TV internet connection and try Refresh."
+      );
     }
     if (this.model?.addonCount > 0) {
-      return "Addons are up to date.";
+      return t("addon_sync_up_to_date", "Addons are up to date.");
     }
-    return "No addons linked yet. Add them on your phone, then press Refresh.";
+    return t(
+      "addon_sync_empty",
+      "No addons linked yet. Add them on your phone, then press Refresh."
+    );
   },
 
   async refreshAddons({ refreshCatalogs = false } = {}) {
@@ -205,21 +211,13 @@ export const PluginScreen = {
     this.setRowColumns(1, [0]);
     if (!this.model.isEssential) {
       this.setRowColumns(2, [0]);
-      this.setRowColumns(3, [0]);
-      this.setRowColumns(4, [0]);
     }
 
     this.actionMap.set("manage_from_phone", async () => {
       await this.openQrOverlay();
     });
-    this.actionMap.set("reorder_home_catalogs", async () => {
-      Router.navigate("catalogOrder");
-    });
     this.actionMap.set("open_addon_order", async () => {
       Router.navigate("addonOrder");
-    });
-    this.actionMap.set("open_collections", async () => {
-      Router.navigate("collections");
     });
     this.actionMap.set("refresh_addons", async () => {
       await this.refreshAddons({ refreshCatalogs: true });
@@ -228,6 +226,11 @@ export const PluginScreen = {
       await this.closeQrOverlay();
     });
 
+    const count = this.model.addonCount;
+    const linkedCount =
+      count === 1
+        ? t("addon_linked_count_one", "{{count}} addon currently linked", { count })
+        : t("addon_linked_count", "{{count}} addons currently linked", { count });
     const enterClass = this.pluginRouteEnterPending ? " nuvio-route-fade-enter" : "";
     this.container.innerHTML = `
       <div class="addons-shell addons-route-shell">
@@ -249,7 +252,7 @@ export const PluginScreen = {
                         )
                   )}
                 </p>
-                <p class="addons-meta">${escapeHtml(`${this.model.addonCount} addon${this.model.addonCount === 1 ? "" : "s"} currently linked`)}</p>
+                <p class="addons-meta">${escapeHtml(linkedCount)}</p>
                 <p class="addons-sync-status">${escapeHtml(this.buildSyncStatusText())}</p>
                 <div role="button"
                      class="addons-large-row addons-large-row-centered addons-focusable"
@@ -285,22 +288,6 @@ export const PluginScreen = {
                      data-zone="content"
                      data-row="1"
                      data-col="0"
-                     data-action-id="reorder_home_catalogs"
-                     tabindex="-1">
-                  <span class="addons-large-row-icon material-icons" aria-hidden="true">tune</span>
-                  <span class="addons-large-row-copy">
-                    <strong>${escapeHtml(t("addon_reorder_title", "Reorder home catalogs"))}</strong>
-                    <small>${escapeHtml(t("addon_reorder_subtitle", "Controls catalog and collection row order on Home"))}</small>
-                  </span>
-                  <span class="addons-large-row-tail-group">
-                    <span class="addons-large-row-tail material-icons" aria-hidden="true">chevron_right</span>
-                  </span>
-                </div>
-                <div role="button"
-                     class="addons-large-row addons-large-row-centered addons-focusable"
-                     data-zone="content"
-                     data-row="2"
-                     data-col="0"
                      data-action-id="open_addon_order"
                      tabindex="-1">
                   <span class="addons-large-row-icon material-icons" aria-hidden="true">swap_vert</span>
@@ -311,33 +298,12 @@ export const PluginScreen = {
                   <span class="addons-large-row-tail-group">
                     <span class="addons-large-row-tail material-icons" aria-hidden="true">chevron_right</span>
                   </span>
-                </div>
-                <div role="button"
-                     class="addons-large-row addons-large-row-centered addons-focusable"
-                     data-zone="content"
-                     data-row="3"
-                     data-col="0"
-                     data-action-id="open_collections"
-                     tabindex="-1">
-                  <span class="addons-large-row-icon material-icons" aria-hidden="true">folder_open</span>
-                  <span class="addons-large-row-copy">
-                    <strong>${escapeHtml(t("collections_card_title", "Collections"))}</strong>
-                    <small>${escapeHtml(
-                      t(
-                        "collections_card_subtitle",
-                        "Create custom collections and arrange your folders"
-                      )
-                    )}</small>
-                  </span>
-                  <span class="addons-large-row-tail-group">
-                    <span class="addons-large-row-tail material-icons" aria-hidden="true">chevron_right</span>
-                  </span>
                 </div>`
                 }
                 <div role="button"
                      class="addons-large-row addons-large-row-centered addons-focusable"
                      data-zone="content"
-                     data-row="${this.model.isEssential ? 1 : 4}"
+                     data-row="${this.model.isEssential ? 1 : 2}"
                      data-col="0"
                      data-action-id="refresh_addons"
                      tabindex="-1"

@@ -20,6 +20,8 @@ export function initializePlayerMountState(params, initialStreamUrl) {
     normalizeParentalWarnings
   } = internals;
   this.livePlaybackLatched = false;
+  this.livePlaybackAvPlayProbeKey = null;
+  this.livePlaybackAvPlayProbeRetryAt = 0;
   this.liveDurationGrowth = null;
   this.liveWatchClock = new LivePlaybackWatchClock();
   this.subtitles = [];
@@ -44,6 +46,21 @@ export function initializePlayerMountState(params, initialStreamUrl) {
   this.automaticSubtitleSyncTimer = null;
   this.automaticSubtitleSyncStartupKey = "";
   this.autoSyncStatus = null;
+  this.autoSyncDetails = null;
+  this.autoSyncOverrides = new Map();
+  this.autoSyncEmbeddedSyncedUrls = new Set();
+  this.autoSyncProgressiveSession = null;
+  this.autoSyncPanelSubtitleUrl = "";
+  this.subtitleSyncPanelVisible = false;
+  this.subtitleSyncPanelFocusIndex = 0;
+  this.renderedSubtitleSyncPanelMarkup = "";
+  this.subtitleBeforeToggleOff = null;
+  this.subtitleOptionHoldPending = null;
+  this.subtitleControlHoldPending = null;
+  this.subtitleSyncPanelIgnoreSelect = false;
+  this.audioSyncSpeechSampler = null;
+  this.audioSyncAudioSamplerStarted = false;
+  this.audioSyncFallbackPending = null;
   this.currentAddonSubtitleSource = null;
   this.subtitleDialogTab = "builtIn";
   this.subtitleDialogIndex = 0;
@@ -67,6 +84,7 @@ export function initializePlayerMountState(params, initialStreamUrl) {
   this.pendingWebOsAddonSubtitleRestore = null;
   this.startupSubtitlePreferenceApplied = false;
   this.startupSubtitlePreferenceApplying = false;
+  this.userSubtitleTrackSelected = false;
   this.startupAudioPreferenceApplied = false;
   this.startupAudioPreferenceApplying = false;
   this.startupAudioFallbackApplied = false;
@@ -76,6 +94,7 @@ export function initializePlayerMountState(params, initialStreamUrl) {
   this.startupAudioTrackSetSignature = "";
   this.startupAudioPreferenceRetryTimer = null;
   this.startupAudioPreferenceRetryDeadline = 0;
+  this.startupAudioPreferenceRetryExhausted = false;
   this.startupTrackPreferenceReady = false;
   this.trackDialogCache = createTrackDialogCache();
   this.builtInSubtitleCount = 0;
@@ -347,6 +366,8 @@ export function initializePlayerMountState(params, initialStreamUrl) {
   this.playbackRecoveryActive = false;
   this.playbackRecoveryAttempts = 0;
   this.tizenAvPlayConnectionRetryAttempts = 0;
+  this.tizenAvPlayRebufferLoopUrl = "";
+  this.tizenAvPlayRebufferLoopAt = [];
   this.tizenAvPlayConnectionRetryTimer = null;
   this.tizenAvPlayConnectionRetryBudgetResetTimer = null;
   this.lastEngineFsStallStats = null;
@@ -361,6 +382,7 @@ export function initializePlayerMountState(params, initialStreamUrl) {
   this.startupErrorMessage = "";
   this.startupErrorMediaCode = 0;
   this.startupErrorDetails = [];
+  this.startupErrorFocusIndex = 0;
   this.startupPlaybackBaselineSeconds = null;
   this.startupPlaybackHasAdvanced = false;
   this.paused = false;
@@ -394,6 +416,8 @@ export function initializePlayerMountState(params, initialStreamUrl) {
   this.tickTimer = null;
   this.uiTickPendingTimer = null;
   this.lastUiTickAt = 0;
+  this.lastSlowUiTickAt = 0;
+  this.lastSlowUiTickStateKey = "";
   this.skipIntervalCheckTimer = null;
   this.skipIntervalsRequestToken = Number(this.skipIntervalsRequestToken || 0);
   this.videoListeners = [];
@@ -402,6 +426,9 @@ export function initializePlayerMountState(params, initialStreamUrl) {
   this.hdrPlaybackSourceKey = "";
   this.hdrPlaybackSourceUrl = "";
   this.hdrPlaybackKey = "";
+  this.hdrPlaybackSourceSnapshot = null;
+  this.hdrPlaybackSnapshot = null;
+  this.hdrManifestVariantCache = null;
   this.hdrPlaybackFirstCheckedAt = 0;
   this.hdrPlaybackCheckedAt = 0;
   this.currentPlaybackIsHdr = undefined;
@@ -409,4 +436,8 @@ export function initializePlayerMountState(params, initialStreamUrl) {
   this.hdrAwaitingStreamStart = false;
   this.hdrAwaitingStreamStartToken = 0;
   this.hdrPresentationSignature = "";
+  this.hdrTransitionBlackoutActive = false;
+  this.hdrTransitionBlackoutTimer = null;
+  this.hdrTransitionBlackoutPendingConfirmation = false;
+  this.hdrTransitionBlackoutUsedForSourceKey = "";
 }

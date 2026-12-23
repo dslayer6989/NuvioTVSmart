@@ -2,9 +2,10 @@
 import * as internals from "./playerScreenContext.js";
 
 import { PartyRepository } from "../../../core/party/partyRepository.js";
+import { isTvPlaybackIntentActive, resolvePlaybackControlPaused } from "./playerPlaybackState.js";
 
 export function createPlayerScreenMethods28() {
-  const { PlayerController, t, clamp, escapeHtml } = internals;
+  const { PlayerController, Environment, t, clamp, escapeHtml } = internals;
 
   return {
     unbindVideoEvents() {
@@ -13,13 +14,23 @@ export function createPlayerScreenMethods28() {
       });
       this.videoListeners = [];
     },
+    isTvPlaybackIntentActive() {
+      const ended =
+        typeof PlayerController.isPlaybackEnded === "function"
+          ? PlayerController.isPlaybackEnded()
+          : Boolean(PlayerController.video?.ended);
+      return isTvPlaybackIntentActive({
+        isTvPlatform: Environment.isTizen() || Environment.isWebOS(),
+        isPlaying: PlayerController.isPlaying === true,
+        ended
+      });
+    },
     getPlaybackControlPaused() {
-      const conversion = PlayerController.webOsDtsAudioState;
-      // Native decoder pauses during a track reload are not user commands.
-      if (conversion && (conversion.preparing || conversion.cancelReload || conversion.buffering)) {
-        return conversion.controlPaused;
-      }
-      return this.paused;
+      return resolvePlaybackControlPaused({
+        paused: this.paused,
+        conversion: PlayerController.webOsDtsAudioState,
+        playbackIntentActive: this.isTvPlaybackIntentActive()
+      });
     },
     getControlDefinitions() {
       const paused = this.getPlaybackControlPaused();
@@ -96,7 +107,8 @@ export function createPlayerScreenMethods28() {
 
       base.push({
         action: "more",
-        label: this.moreActionsVisible ? "<" : ">",
+        icon: "assets/icons/ic_player_chevron_right.svg",
+        useMask: true,
         title: t("player_more_actions_title", {}, "More Actions")
       });
 
@@ -106,6 +118,8 @@ export function createPlayerScreenMethods28() {
 
       const playbackSpeed = this.getPlaybackSpeed();
       const playbackSpeedOptions = this.getPlaybackSpeedOptions();
+      this.syncAspectModesForEngine?.();
+      const aspectModes = this.aspectModes;
       return [
         ...base.slice(0, Math.max(0, base.length - 1)),
         ...(playbackSpeedOptions.length > 1
@@ -117,8 +131,8 @@ export function createPlayerScreenMethods28() {
               }
             ]
           : []),
-        // Hidden where the platform offers a single mode (webOS: fit only).
-        ...((this.aspectModes?.length ?? 2) < 2
+        // Hidden where the platform offers a single mode.
+        ...((aspectModes?.length ?? 2) < 2
           ? []
           : [
               {
@@ -127,8 +141,18 @@ export function createPlayerScreenMethods28() {
                 title: t("player_more_aspect_ratio", {}, "Aspect Ratio")
               }
             ]),
-        { action: "streamInfo", label: "ⓘ", title: t("cd_stream_info", {}, "Stream info") },
-        { action: "backFromMore", label: "<", title: t("player_go_back", {}, "Back") }
+        {
+          action: "streamInfo",
+          icon: "assets/icons/ic_player_info.svg",
+          useMask: true,
+          title: t("cd_stream_info", {}, "Stream info")
+        },
+        {
+          action: "backFromMore",
+          icon: "assets/icons/ic_player_chevron_left.svg",
+          useMask: true,
+          title: t("player_go_back", {}, "Back")
+        }
       ];
     },
     getControlRenderSignature(controls = this.getControlDefinitions()) {
@@ -313,6 +337,7 @@ export function createPlayerScreenMethods28() {
       }
       const postPlayState = this.getPostPlayState();
       const postPlayVisible = Boolean(postPlayState.isVisible);
+      this.postPlayVisibleForLayout = postPlayVisible;
       const postPlayTrailer = Boolean(postPlayState.isTrailerPlaying);
       const postPlayTrailerConsumed = Boolean(postPlayVisible && postPlayState.hasAutoPlayedTrailer);
       root.classList.toggle("controls-visible", Boolean(this.controlsVisible) && !this.isExternalFrameMode() && !postPlayVisible);

@@ -161,7 +161,7 @@ export function getPluginCapabilitySnapshot() {
         ...snapshotFields(platform, PLUGIN_QUOTAS.limited, {
           appSupported: false,
           normalAddonsSupported: false,
-          reason: "LG webOS 5.0 is the minimum packaged app version"
+          reason: "Plugin execution requires LG webOS 5.0"
         }),
         webOsMajorVersion: version,
         precheckPassed: false,
@@ -198,8 +198,8 @@ export function getPluginCapabilitySnapshot() {
 
   return {
     ...snapshotFields(platform, PLUGIN_QUOTAS.modern, {
-      appSupported: false,
-      normalAddonsSupported: false,
+      appSupported: platform === "vega",
+      normalAddonsSupported: platform === "vega",
       candidate: true,
       reason: "Waiting for the plugin runtime handshake"
     }),

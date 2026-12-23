@@ -1,3 +1,5 @@
+import { Platform } from "../index.js";
+import { requestVegaCompanionService } from "../vega/vegaCompanionService.js";
 import { WebOsLunaService } from "./webosLunaService.js";
 
 const WEBOS_COMPANION_SERVICE_ID = "com.wgdively.nuvio.livetv.service";
@@ -7,8 +9,15 @@ function waitBeforeRecoveryRetry() {
   return new Promise((resolve) => setTimeout(resolve, 100));
 }
 
+export function supportsWebOsCompanionService(webOsMajorVersion) {
+  // The companion service targets Node 8. webOS 3.x and 4.x run Node 0.12.
+  return Number(webOsMajorVersion) >= 5;
+}
+
 export function isWebOsCompanionServiceAvailable() {
-  return WebOsLunaService.isAvailable();
+  return (
+    supportsWebOsCompanionService(Platform.getWebOsMajorVersion()) && WebOsLunaService.isAvailable()
+  );
 }
 
 export function getWebOsCompanionServiceIds() {
@@ -22,6 +31,9 @@ export async function requestWebOsCompanionService({
   timeoutMs = 30000,
   retryOnFailure = RECOVERABLE_METHODS.has(String(method || "").trim())
 } = {}) {
+  if (Platform.getName() === "vega") {
+    return requestVegaCompanionService({ method, parameters });
+  }
   if (!isWebOsCompanionServiceAvailable()) {
     throw {
       returnValue: false,

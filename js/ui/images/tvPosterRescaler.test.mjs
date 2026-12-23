@@ -254,6 +254,16 @@ test("a 1 GB TV keeps one artwork worker", () => {
   assert.equal(artworkWorkerCount(1, undefined), 1);
 });
 
+test("a constrained or measured-slow TV keeps one artwork worker", () => {
+  assert.equal(artworkWorkerCount(4, 2, { isPerformanceConstrained: true }), 1);
+  assert.equal(
+    artworkWorkerCount(8, 4, { isPerformanceConstrained: true, isMeasuredSlow: true }),
+    1
+  );
+  assert.equal(artworkWorkerCount(4, 2, { isPerformanceConstrained: false }), 3);
+  assert.equal(artworkWorkerCount(4, 1, { isPerformanceConstrained: false }), 1);
+});
+
 function jpegWithDimensions(width, height) {
   const app0 = [0xff, 0xe0, 0x00, 0x10, ...new Array(14).fill(0)];
   const sof = [
@@ -712,4 +722,40 @@ test("a failed encode still closes the decoded bitmap", async () => {
   assert.equal(message.ok, false);
   assert.equal(message.reason, "encode failed");
   assert.equal(worker.closedBitmaps(), 1);
+});
+
+test("home artwork object-fit resolves card classes without getComputedStyle and caches fallbacks", async () => {
+  const { getHomeArtworkObjectFit } = await import("./tvPosterRescaler.js");
+  const classes = (...names) => ({ contains: (name) => names.includes(name) });
+  const card = { classList: classes("home-content-card", "home-poster-card") };
+  const collectionCard = {
+    classList: classes("home-content-card", "home-poster-card", "home-collection-card")
+  };
+  const poster = { classList: classes("content-poster"), closest: () => card };
+  const collectionPoster = { classList: classes("content-poster"), closest: () => collectionCard };
+  const continueBackdrop = { classList: classes("home-continue-bg"), closest: () => null };
+  const unknown = { classList: classes("content-poster"), closest: () => null };
+
+  let computedStyleCalls = 0;
+  const previousGetComputedStyle = globalThis.getComputedStyle;
+  globalThis.getComputedStyle = () => {
+    computedStyleCalls += 1;
+    return { objectFit: "contain" };
+  };
+  try {
+    assert.equal(getHomeArtworkObjectFit(poster), "cover");
+    assert.equal(getHomeArtworkObjectFit(collectionPoster), "fill");
+    assert.equal(getHomeArtworkObjectFit(continueBackdrop), "cover");
+    assert.equal(computedStyleCalls, 0, "known Home card rules must not force getComputedStyle");
+
+    assert.equal(getHomeArtworkObjectFit(unknown), "contain");
+    assert.equal(getHomeArtworkObjectFit(unknown), "contain");
+    assert.equal(computedStyleCalls, 1, "unknown elements fall back once per mounted node");
+  } finally {
+    if (previousGetComputedStyle === undefined) {
+      delete globalThis.getComputedStyle;
+    } else {
+      globalThis.getComputedStyle = previousGetComputedStyle;
+    }
+  }
 });

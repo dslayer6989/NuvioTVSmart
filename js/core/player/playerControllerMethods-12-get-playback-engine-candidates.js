@@ -2,11 +2,17 @@
 import * as internals from "./playerController.js";
 
 export function createPlayerControllerMethods12() {
-  const { Platform, nativeVideoEngine, WEBOS_MEDIA_TYPE_PROBE_TIMEOUT_MS } = internals;
+  const { Platform, nativeVideoEngine, WEBOS_MEDIA_TYPE_PROBE_TIMEOUT_MS, normalizeHttpHeaderEntries } = internals;
 
   return {
     getPlaybackEngineCandidates(url, sourceType = null, itemType = this.currentItemType) {
       const normalizedSourceType = String(sourceType || this.guessMediaMimeType(url) || "").trim();
+      if (this.video?.loadNativeSource) {
+        // Vega: one native player opens every source type.
+        if (this.isLikelyHlsMimeType(normalizedSourceType)) return ["native-hls"];
+        if (this.isLikelyDashMimeType(normalizedSourceType)) return ["native-dash"];
+        return ["native-file"];
+      }
       const avplayEngine = this.getPlatformAvplayEngineName();
       const isTizenRuntime = Platform.isTizen();
       const isLivePlayback = this.isLivePlaybackItemType(itemType);
@@ -229,7 +235,7 @@ export function createPlayerControllerMethods12() {
       const normalizedMimeType = this.normalizeMimeType(mimeType);
       const sourceMimeType =
         Platform.isWebOS() && (this.isEngineFsPlaybackUrl(url) || normalizedMimeType === "video/x-matroska") ? null : mimeType;
-      if (!nativeVideoEngine.load(this.video, url, sourceMimeType)) {
+      if (!nativeVideoEngine.load(this.video, url, sourceMimeType, this.currentPlaybackHeaders, this.currentClearKeys)) {
         return false;
       }
       this.playbackEngine = String(engineName || "native-file");
@@ -285,11 +291,12 @@ export function createPlayerControllerMethods12() {
       if (!headers || typeof headers !== "object") {
         return {};
       }
-      const entries = Object.entries(headers)
-        .map(([key, value]) => [String(key || "").trim(), String(value ?? "").trim()])
-        .filter(([key, value]) => key && value)
-        .filter(([key]) => this.shouldForwardHeaderToHls(key));
+      const entries = normalizeHttpHeaderEntries(headers).filter(([key]) => key.toLowerCase() !== "range");
       return Object.fromEntries(entries);
+    },
+    headersForHls(headers) {
+      const normalized = this.normalizePlaybackHeaders(headers);
+      return Object.fromEntries(Object.entries(normalized).filter(([key]) => this.shouldForwardHeaderToHls(key)));
     },
     async probeRemoteMediaSourceType(url, requestHeaders = {}) {
       if (!Platform.isWebOS() || !this.isRemoteDirectHttpSource(url)) {
